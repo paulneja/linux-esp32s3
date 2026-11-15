@@ -626,6 +626,13 @@ config SENSORS_SPARX5
 	  This driver can also be built as a module. If so, the module
 	  will be called sparx5-temp.
 
+config SENSORS_ESP32S3_TEMP
+	tristate "ESP32-S3 chip temperature"
+	depends on ESP32_IPC
+	help
+	  The temperature of the ESP32-S3 itself, read by the firmware on
+	  the other core, which shares the sensor with the WiFi calibration.
+
 config SENSORS_F71805F
 	tristate "Fintek F71805F/FG, F71806F/FG and F71872F/FG"
 	depends on HAS_IOPORT

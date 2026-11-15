@@ -277,6 +277,11 @@
 				compatible = "esp,esp32-ipc-flash";
 				reg = <2>;
 			};
+
+			temperature@3 {
+				compatible = "esp,esp32-ipc-temp";
+				reg = <3>;
+			};
 		};
 
 		clk: clk@600c0010 {
