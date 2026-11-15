@@ -65,6 +65,13 @@
 			enable-gpios = <&clk_gpio0 16 0>;
 		};
 
+		ledc_clk: ledc_clk {
+			#clock-cells = <0>;
+			compatible = "gpio-gate-clock";
+			clocks = <&clk 2>;
+			enable-gpios = <&clk_gpio0 11 0>;
+		};
+
 		usb_clk: usb_clk {
 			#clock-cells = <0>;
 			compatible = "gpio-gate-clock";
@@ -195,6 +202,16 @@
 			clocks = <&uart1_clk>;
 			resets = <&reset 5>;
 			reset-names = "reset";
+			status = "disabled";
+		};
+
+		ledc: pwm@60019000 {
+			compatible = "esp,esp32s3-ledc";
+			reg = <0x60019000 0x100>;
+			clocks = <&ledc_clk>;
+			resets = <&reset 11>;
+			reset-names = "reset";
+			#pwm-cells = <3>;
 			status = "disabled";
 		};
 

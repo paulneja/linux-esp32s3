@@ -74,6 +74,10 @@
 	status = "ok";
 };
 
+&ledc {
+	status = "ok";
+};
+
 &ipc {
 	wifi@1 {
 		compatible = "esp,esp32-wifi-shmem";
