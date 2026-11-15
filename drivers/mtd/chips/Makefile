@@ -15,3 +15,4 @@ obj-$(CONFIG_MTD_RAM)		+= map_ram.o
 obj-$(CONFIG_MTD_ROM)		+= map_rom.o
 obj-$(CONFIG_MTD_ABSENT)	+= map_absent.o
 obj-$(CONFIG_MTD_ESP32)		+= map_esp32.o
+obj-$(CONFIG_MTD_ESP32_FLASHMAP)	+= esp32_flashmap.o

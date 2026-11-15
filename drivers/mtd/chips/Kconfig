@@ -247,4 +247,12 @@ config MTD_ESP32
 	  This option enables basic support for SPI FLASH chips accessed through
 	  a bus mapping driver and controlled through the ESP32 IPC mechanism.
 
+config MTD_ESP32_FLASHMAP
+	bool "ESP32-S3 mtd of scattered erase blocks"
+	depends on MTD_ESP32=y
+	help
+	  /dev/flashmap makes an mtd out of erase blocks of another one, in
+	  any order, and lines them up in free entries of the cache MMU so
+	  cramfs can still run from flash.
+
 endmenu
