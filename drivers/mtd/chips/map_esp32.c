@@ -3,6 +3,7 @@
 #include <linux/completion.h>
 #include <linux/errno.h>
 #include <linux/esp32-ipc-api.h>
+#include <linux/mtd/esp32-flash.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -66,6 +67,8 @@ struct esp32_ipc_flash {
 	 */
 	struct mutex lock;
 };
+
+static struct esp32_ipc_flash *flash_hw;
 
 static int esp32_ipc_flash_erase(struct esp32_ipc_flash *hw, u32 off, u32 size);
 static int esp32_ipc_flash_read(struct esp32_ipc_flash *hw, u32 off, u32 size,
@@ -312,8 +315,25 @@ static int esp32_ipc_flash_probe(struct platform_device *pdev)
 	wait_for_completion(&completion);
 	if (!hw->cmd)
 		return -ENOMEM;
+	flash_hw = hw;
 	return 0;
 }
+
+/* core 0 runs cache operations of its own only while it writes the flash */
+bool esp32_flash_lock(void)
+{
+	if (!flash_hw)
+		return false;
+	mutex_lock(&flash_hw->lock);
+	return true;
+}
+EXPORT_SYMBOL_GPL(esp32_flash_lock);
+
+void esp32_flash_unlock(void)
+{
+	mutex_unlock(&flash_hw->lock);
+}
+EXPORT_SYMBOL_GPL(esp32_flash_unlock);
 
 static void esp32_ipc_flash_remove(struct platform_device *pdev)
 {
