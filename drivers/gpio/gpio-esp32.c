@@ -4,6 +4,7 @@
 #include <linux/bits.h>
 #include <linux/gpio/driver.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
@@ -64,6 +65,11 @@
 #define ESP32_GPIO_PIN_INT_ENA_INT	(BIT(13) | BIT(15))
 #define ESP32_GPIO_PIN_INT_ENA_NMI	(BIT(14) | BIT(16))
 
+#define IO_MUX_FUN_WPD		BIT(7)
+#define IO_MUX_FUN_WPU		BIT(8)
+#define IO_MUX_FUN_IE		BIT(9)
+#define IO_MUX_FUN_DRV		GENMASK(11, 10)
+
 #define ESP32_GPIOS		40
 #define ESP32S3_GPIOS		49
 
@@ -95,6 +101,8 @@ struct esp32_gpio {
 	void __iomem *base;
 	void __iomem *pin_base;
 	void __iomem *int_base[2];
+	void __iomem *iomux;
+	spinlock_t iomux_lock;
 	struct device_node *of_node;
 	int irq;
 	unsigned int ngpio;
@@ -167,9 +175,25 @@ static int esp32_gpio_set_output(struct esp32_gpio *chip,
 	return 0;
 }
 
+static void esp32_gpio_pad_update(struct esp32_gpio *chip, unsigned int offset,
+				  u32 mask, u32 val)
+{
+	unsigned long flags;
+	u32 v;
+
+	spin_lock_irqsave(&chip->iomux_lock, flags);
+	v = readl(chip->iomux + offset * 4);
+	writel((v & ~mask) | val, chip->iomux + offset * 4);
+	spin_unlock_irqrestore(&chip->iomux_lock, flags);
+}
+
 static int esp32_gpio_direction_input(struct gpio_chip *gc, unsigned int offset)
 {
-	return esp32_gpio_set_direction(gpiochip_get_data(gc), offset, false);
+	struct esp32_gpio *chip = gpiochip_get_data(gc);
+
+	if (chip->iomux && offset < chip->ngpio)
+		esp32_gpio_pad_update(chip, offset, IO_MUX_FUN_IE, IO_MUX_FUN_IE);
+	return esp32_gpio_set_direction(chip, offset, false);
 }
 
 static int esp32_gpio_direction_output(struct gpio_chip *gc,
@@ -185,6 +209,52 @@ static int esp32_gpio_direction_output(struct gpio_chip *gc,
 	return 0;
 }
 
+static int esp32_gpio_set_pad_config(struct esp32_gpio *chip, unsigned int offset,
+				     enum pin_config_param param, u32 arg)
+{
+	u32 mask, val;
+
+	switch (param) {
+	case PIN_CONFIG_BIAS_DISABLE:
+		mask = IO_MUX_FUN_WPU | IO_MUX_FUN_WPD;
+		val = 0;
+		break;
+	case PIN_CONFIG_BIAS_PULL_UP:
+		mask = IO_MUX_FUN_WPU | IO_MUX_FUN_WPD;
+		val = IO_MUX_FUN_WPU;
+		break;
+	case PIN_CONFIG_BIAS_PULL_DOWN:
+		mask = IO_MUX_FUN_WPU | IO_MUX_FUN_WPD;
+		val = IO_MUX_FUN_WPD;
+		break;
+	case PIN_CONFIG_DRIVE_STRENGTH:
+		switch (arg) {
+		case 5:
+			val = 0;
+			break;
+		case 10:
+			val = 1;
+			break;
+		case 20:
+			val = 2;
+			break;
+		case 40:
+			val = 3;
+			break;
+		default:
+			return -EINVAL;
+		}
+		mask = IO_MUX_FUN_DRV;
+		val = FIELD_PREP(IO_MUX_FUN_DRV, val);
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	esp32_gpio_pad_update(chip, offset, mask, val);
+	return 0;
+}
+
 static int esp32_gpio_set_config(struct gpio_chip *gc,
 				 unsigned int offset, unsigned long config)
 {
@@ -194,6 +264,19 @@ static int esp32_gpio_set_config(struct gpio_chip *gc,
 
 	if (offset >= chip->ngpio)
 		return -EINVAL;
+
+	switch (param) {
+	case PIN_CONFIG_BIAS_DISABLE:
+	case PIN_CONFIG_BIAS_PULL_UP:
+	case PIN_CONFIG_BIAS_PULL_DOWN:
+	case PIN_CONFIG_DRIVE_STRENGTH:
+		if (chip->iomux)
+			return esp32_gpio_set_pad_config(chip, offset, param,
+							 pinconf_to_config_argument(config));
+		break;
+	default:
+		break;
+	}
 
 	v = readl(chip->pin_base + offset * 4);
 
@@ -431,6 +514,7 @@ static int esp32_gpio_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	static const struct of_device_id *match;
 	const struct esp32_gpio_variant *variant;
+	struct device_node *np;
 	struct esp32_gpio *chip;
 	int ret;
 
@@ -452,6 +536,23 @@ static int esp32_gpio_probe(struct platform_device *pdev)
 	chip->int_base[1] = chip->base + variant->int_base[1];
 	chip->ngpio = variant->ngpio;
 	chip->int_ena = variant->int_ena;
+
+	/* pinctrl-single has requested the IO_MUX region, so no request here */
+	spin_lock_init(&chip->iomux_lock);
+	np = of_parse_phandle(dev->of_node, "esp,iomux", 0);
+	if (np) {
+		struct resource res;
+
+		ret = of_address_to_resource(np, 0, &res);
+		of_node_put(np);
+		if (ret)
+			return ret;
+		if (resource_size(&res) < chip->ngpio * 4)
+			return -EINVAL;
+		chip->iomux = devm_ioremap(dev, res.start, resource_size(&res));
+		if (!chip->iomux)
+			return -ENOMEM;
+	}
 
 	chip->of_node = dev->of_node;
 	chip->irq = platform_get_irq(pdev, 0);
