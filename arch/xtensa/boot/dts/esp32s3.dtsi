@@ -121,6 +121,7 @@
 			interrupts = <16 8 0>; /* GPIO, external IRQ8, CPU0 */
 			interrupt-controller;
 			#interrupt-cells = <2>;
+			esp,iomux = <&iomux>;
 			status = "disabled";
 		};
 
