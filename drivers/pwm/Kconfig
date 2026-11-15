@@ -259,6 +259,17 @@ config PWM_EP93XX
 	  To compile this driver as a module, choose M here: the module
 	  will be called pwm-ep93xx.
 
+config PWM_ESP32S3_LEDC
+	tristate "ESP32-S3 LEDC PWM support"
+	depends on XTENSA_PLATFORM_ESP32 || COMPILE_TEST
+	depends on COMMON_CLK && HAS_IOMEM && OF
+	help
+	  The LED PWM controller of the ESP32-S3: eight channels on four
+	  timers, routed to any pin through the GPIO matrix.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called pwm-esp32s3-ledc.
+
 config PWM_FSL_FTM
 	tristate "Freescale FlexTimer Module (FTM) PWM support"
 	depends on HAS_IOMEM
