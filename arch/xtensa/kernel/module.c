@@ -21,6 +21,8 @@
 #include <linux/string.h>
 #include <linux/kernel.h>
 #include <linux/cache.h>
+#include <linux/io.h>
+#include <linux/iopoll.h>
 
 static int
 decode_calln_opcode (unsigned char *location)
@@ -44,6 +46,16 @@ decode_l32r_opcode (unsigned char *location)
 #endif
 }
 
+/* where to write the code that runs at addr: see move_module() */
+static unsigned char *writable(unsigned char *addr)
+{
+#ifdef CONFIG_XTENSA_PLATFORM_ESP32
+	if ((unsigned long)addr >= 0x42000000 && (unsigned long)addr < 0x44000000)
+		return addr - (0x42000000 - 0x3c000000);
+#endif
+	return addr;
+}
+
 int apply_relocate_add(Elf32_Shdr *sechdrs,
 		       const char *strtab,
 		       unsigned int symindex,
@@ -53,7 +65,7 @@ int apply_relocate_add(Elf32_Shdr *sechdrs,
 	unsigned int i;
 	Elf32_Rela *rela = (void *)sechdrs[relsec].sh_addr;
 	Elf32_Sym *sym;
-	unsigned char *location;
+	unsigned char *location, *w;
 	uint32_t value;
 
 	pr_debug("Applying relocate section %u to %u\n", relsec,
@@ -65,6 +77,7 @@ int apply_relocate_add(Elf32_Shdr *sechdrs,
 		sym = (Elf32_Sym *)sechdrs[symindex].sh_addr
 			+ ELF32_R_SYM(rela[i].r_info);
 		value = sym->st_value + rela[i].r_addend;
+		w = writable(location);
 
 		switch (ELF32_R_TYPE(rela[i].r_info)) {
 		case R_XTENSA_NONE:
@@ -76,11 +89,11 @@ int apply_relocate_add(Elf32_Shdr *sechdrs,
 
 		case R_XTENSA_32:
 		case R_XTENSA_PLT:
-			*(uint32_t *)location += value;
+			*(uint32_t *)w += value;
 			break;
 
 		case R_XTENSA_SLOT0_OP:
-			if (decode_calln_opcode(location)) {
+			if (decode_calln_opcode(w)) {
 				value -= ((unsigned long)location & -4) + 4;
 				if ((value & 3) != 0 ||
 				    ((value + (1 << 19)) >> 20) != 0) {
@@ -93,18 +106,18 @@ int apply_relocate_add(Elf32_Shdr *sechdrs,
 				}
 				value = (signed int)value >> 2;
 #ifdef __XTENSA_EB__
-				location[0] = ((location[0] & ~0x3) |
+				w[0] = ((w[0] & ~0x3) |
 					    ((value >> 16) & 0x3));
-				location[1] = (value >> 8) & 0xff;
-				location[2] = value & 0xff;
+				w[1] = (value >> 8) & 0xff;
+				w[2] = value & 0xff;
 #endif
 #ifdef __XTENSA_EL__
-				location[0] = ((location[0] & ~0xc0) |
+				w[0] = ((w[0] & ~0xc0) |
 					    ((value << 6) & 0xc0));
-				location[1] = (value >> 2) & 0xff;
-				location[2] = (value >> 10) & 0xff;
+				w[1] = (value >> 2) & 0xff;
+				w[2] = (value >> 10) & 0xff;
 #endif
-			} else if (decode_l32r_opcode(location)) {
+			} else if (decode_l32r_opcode(w)) {
 				value -= (((unsigned long)location + 3) & -4);
 				if ((value & 3) != 0 ||
 				    (signed int)value >> 18 != -1) {
@@ -118,12 +131,12 @@ int apply_relocate_add(Elf32_Shdr *sechdrs,
 				value = (signed int)value >> 2;
 
 #ifdef __XTENSA_EB__
-				location[1] = (value >> 8) & 0xff;
-				location[2] = value & 0xff;
+				w[1] = (value >> 8) & 0xff;
+				w[2] = value & 0xff;
 #endif
 #ifdef __XTENSA_EL__
-				location[1] = value & 0xff;
-				location[2] = (value >> 8) & 0xff;
+				w[1] = value & 0xff;
+				w[2] = (value >> 8) & 0xff;
 #endif
 			}
 			/* FIXME: Ignore any other opcodes.  The Xtensa
@@ -187,3 +200,51 @@ int apply_relocate_add(Elf32_Shdr *sechdrs,
 	}
 	return 0;
 }
+
+#ifdef CONFIG_XTENSA_PLATFORM_ESP32
+/*
+ * The relocations were written through the data cache and the code runs
+ * through the instruction cache, two caches of the same PSRAM: write the
+ * first back and drop the second over the module before it runs.
+ */
+#define EXTMEM			0x600c4000
+#define DCACHE_SYNC_CTRL	(EXTMEM + 0x28)
+#define DCACHE_SYNC_ADDR	(EXTMEM + 0x2c)
+#define DCACHE_SYNC_SIZE	(EXTMEM + 0x30)
+#define DCACHE_WRITEBACK	BIT(1)
+#define DCACHE_SYNC_DONE	BIT(3)
+#define ICACHE_SYNC_CTRL	(EXTMEM + 0x88)
+#define ICACHE_SYNC_ADDR	(EXTMEM + 0x8c)
+#define ICACHE_SYNC_SIZE	(EXTMEM + 0x90)
+#define ICACHE_INVALIDATE	BIT(0)
+#define ICACHE_SYNC_DONE	BIT(1)
+
+static void cache_sync(unsigned long ctrl, unsigned long addr_reg, unsigned long size_reg,
+		       u32 op, u32 done, unsigned long addr, unsigned long size)
+{
+	void __iomem *c = (void __iomem *)ctrl;
+	u32 v;
+
+	writel(addr, (void __iomem *)addr_reg);
+	writel(size, (void __iomem *)size_reg);
+	writel(op, c);
+	readl_poll_timeout_atomic(c, v, v & done, 0, 100000);
+}
+
+int module_finalize(const Elf_Ehdr *hdr, const Elf_Shdr *sechdrs, struct module *mod)
+{
+	for_each_mod_mem_type(type) {
+		unsigned long base = (unsigned long)mod->mem[type].base;
+		unsigned long size = mod->mem[type].size;
+
+		if (!size || base < 0x3c000000 || base >= 0x3e000000)
+			continue;
+		cache_sync(DCACHE_SYNC_CTRL, DCACHE_SYNC_ADDR, DCACHE_SYNC_SIZE,
+			   DCACHE_WRITEBACK, DCACHE_SYNC_DONE, base, size);
+		cache_sync(ICACHE_SYNC_CTRL, ICACHE_SYNC_ADDR, ICACHE_SYNC_SIZE,
+			   ICACHE_INVALIDATE, ICACHE_SYNC_DONE,
+			   base + (0x42000000 - 0x3c000000), size);
+	}
+	return 0;
+}
+#endif

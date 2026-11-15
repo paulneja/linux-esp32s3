@@ -2871,6 +2871,16 @@ static int move_module(struct module *mod, struct load_info *info)
 		 * minted official memory area.
 		 */
 		shdr->sh_addr = (unsigned long)dest;
+#ifdef CONFIG_XTENSA_PLATFORM_ESP32
+		/*
+		 * Code in PSRAM is written through the data bus but runs from
+		 * the instruction bus alias, as for user mmaps in nommu.c:
+		 * symbols and relocations take the address it runs at.
+		 */
+		if ((shdr->sh_flags & SHF_EXECINSTR) &&
+		    shdr->sh_addr >= 0x3c000000 && shdr->sh_addr < 0x3e000000)
+			shdr->sh_addr += 0x42000000 - 0x3c000000;
+#endif
 		pr_debug("\t0x%lx 0x%.8lx %s\n", (long)shdr->sh_addr,
 			 (long)shdr->sh_size, info->secstrings + shdr->sh_name);
 	}
