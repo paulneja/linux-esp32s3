@@ -300,6 +300,13 @@
 				compatible = "esp,esp32-ipc-temp";
 				reg = <3>;
 			};
+
+			/* a channel@N child per pin in use: a read makes the pad analog */
+			adc1: adc@4 {
+				compatible = "esp,esp32-ipc-adc";
+				reg = <4>;
+				#io-channel-cells = <1>;
+			};
 		};
 
 		clk: clk@600c0010 {
