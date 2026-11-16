@@ -19,6 +19,7 @@
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+#include <linux/workqueue.h>
 #include <uapi/mtd/esp32-flashmap.h>
 
 #define MMU_TABLE	0x600c5000
@@ -44,6 +45,8 @@ struct fmap {
 	struct mtd_info mtd;
 	struct mtd_info *parent;
 	struct list_head list;
+	struct work_struct free;
+	bool dead;
 	u32 flags, offset, count;
 	int win;
 	char name[FLASHMAP_NAME];
@@ -223,6 +226,26 @@ static void unmap_window(struct fmap *f)
 	f->win = -1;
 }
 
+static void fmap_free(struct work_struct *work)
+{
+	struct fmap *f = container_of(work, struct fmap, free);
+
+	mutex_lock(&lock);
+	unmap_window(f);
+	mutex_unlock(&lock);
+	put_mtd_device(f->parent);
+	kfree(f);
+}
+
+/* runs under mtd_table_mutex after every put, a mount can outlive the del */
+static void fmap_put_device(struct mtd_info *mtd)
+{
+	struct fmap *f = mtd->priv;
+
+	if (f->dead && !kref_read(&mtd->refcnt))
+		schedule_work(&f->free);
+}
+
 static struct fmap *find(const char *name)
 {
 	struct fmap *f;
@@ -262,6 +285,7 @@ static int fmap_add(struct flashmap_add *a)
 		ret = -ENOMEM;
 		goto put;
 	}
+	INIT_WORK(&f->free, fmap_free);
 	f->parent = parent;
 	f->flags = a->flags;
 	f->offset = a->offset;
@@ -292,6 +316,7 @@ static int fmap_add(struct flashmap_add *a)
 	f->mtd.owner = THIS_MODULE;
 	f->mtd.priv = f;
 	f->mtd._read = fmap_read;
+	f->mtd._put_device = fmap_put_device;
 	if (xip) {
 		f->mtd._point = fmap_point;
 		f->mtd._unpoint = fmap_unpoint;
@@ -320,14 +345,20 @@ static int fmap_del(const char *name)
 
 	if (!f)
 		return -ENOENT;
-	ret = mtd_device_unregister(&f->mtd);
+	ret = PTR_ERR_OR_ZERO(get_mtd_device(&f->mtd, -1));
 	if (ret)
 		return ret;
-	list_del(&f->list);
-	unmap_window(f);
-	put_mtd_device(f->parent);
-	kfree(f);
-	return 0;
+	/* the registration and ours, anything more is a mount */
+	if (kref_read(&f->mtd.refcnt) > 2)
+		ret = -EBUSY;
+	else
+		ret = mtd_device_unregister(&f->mtd);
+	if (!ret) {
+		list_del(&f->list);
+		f->dead = true;
+	}
+	put_mtd_device(&f->mtd);
+	return ret;
 }
 
 static long fmap_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
