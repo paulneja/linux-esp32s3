@@ -121,10 +121,8 @@ static int esp32s3_wdt_probe(struct platform_device *pdev)
 	watchdog_set_drvdata(&w->wdd, w);
 	watchdog_stop_on_reboot(&w->wdd);
 
-	/* left running from before (a kexec, or a bootloader that kept it on),
-	 * or asked for in the device tree: the watchdog core then feeds it until
-	 * user space opens /dev/watchdog (CONFIG_WATCHDOG_OPEN_TIMEOUT bounds
-	 * that), so a kernel hang before S01watchdog resets the chip
+	/* Already running (kexec, bootloader) or start-on-boot: the core feeds it
+	 * until userspace opens /dev/watchdog, bounded by WATCHDOG_OPEN_TIMEOUT.
 	 */
 	regmap_read(w->rtc, WDTCONFIG0, &cfg);
 	if ((cfg & WDT_EN) || of_property_read_bool(dev->of_node, "start-on-boot")) {
@@ -150,4 +148,4 @@ static struct platform_driver esp32s3_wdt_driver = {
 module_platform_driver(esp32s3_wdt_driver);
 
 MODULE_DESCRIPTION("ESP32-S3 RTC watchdog");
-MODULE_LICENSE("GPL");
+MODULE_LICENSE("GPL v2");
