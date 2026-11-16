@@ -2008,7 +2008,7 @@ struct ssd130x_device *ssd130x_probe(struct device *dev, struct regmap *regmap)
 	ssd130x_parse_properties(ssd130x);
 
 #ifndef CONFIG_MMU
-	/* the dma helper allocates against this device; spi and i2c set no mask */
+	/* The dma helper allocates against this device, and spi and i2c set no mask. */
 	if (!dev->coherent_dma_mask) {
 		ret = dma_coerce_mask_and_coherent(dev, DMA_BIT_MASK(32));
 		if (ret)
