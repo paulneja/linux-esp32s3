@@ -13,12 +13,14 @@ static inline void init_kio(void)
 #include <asm/current.h>
 #include <linux/nommu-bank.h>
 #include <asm-generic/mm_hooks.h>
+
 #define init_new_context init_new_context
 static inline int init_new_context(struct task_struct *tsk, struct mm_struct *mm)
 {
 	INIT_LIST_HEAD(&mm->context.nommu_banks);
 	return 0;
 }
+
 static inline void switch_mm(struct mm_struct *prev, struct mm_struct *next,
 			     struct task_struct *tsk)
 {
@@ -38,6 +40,7 @@ static inline void finish_arch_post_lock_switch(void)
 		nommu_bank_switch(mm);
 	}
 }
+
 #include <asm-generic/mmu_context.h>
 #else
 #include <asm-generic/nommu_context.h>
