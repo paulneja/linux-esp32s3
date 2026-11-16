@@ -5,6 +5,7 @@
 extern atomic_long_t nommu_bank_shadow_pages;
 extern atomic_long_t nommu_bank_recovered_pages;
 extern atomic_long_t nommu_bank_mmu_pages;
+extern atomic_long_t nommu_bank_copied_pages;
 extern unsigned long nommu_bank_switch_max_cycles;
 extern unsigned long nommu_bank_switch_last_cycles;
 struct mm_struct;

@@ -214,10 +214,14 @@ static struct nommu_bank *bank_alloc(struct vm_region *region)
 	return bank;
 }
 
+atomic_long_t nommu_bank_copied_pages = ATOMIC_LONG_INIT(0);
+
 /* IRQs off for ownership changes; no allocations or sleeping here. */
 static void bank_copy(struct nommu_bank *bank, bool save)
 {
 	unsigned int i;
+
+	atomic_long_add(bank->count, &nommu_bank_copied_pages);
 	for (i = 0; i < bank->count; i++) {
 		void *resident = (void *)(bank->region->vm_start + i * PAGE_SIZE);
 		if (save)
@@ -391,6 +395,7 @@ static void bank_exchange(struct nommu_bank *bank)
 			i += BANK_CHUNK_PAGES;
 		} else {
 			bank_swap_page(resident, bank->pages[i]);
+			atomic_long_inc(&nommu_bank_copied_pages);
 			i++;
 		}
 	}

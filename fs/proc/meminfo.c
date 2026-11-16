@@ -67,6 +67,7 @@ static int meminfo_proc_show(struct seq_file *m, void *v)
 	show_val_kb(m, "ForkShadow:     ", atomic_long_read(&nommu_bank_shadow_pages));
 	show_val_kb(m, "ForkRecovered:  ", atomic_long_read(&nommu_bank_recovered_pages));
 	show_val_kb(m, "ForkMmuSwapped: ", atomic_long_read(&nommu_bank_mmu_pages));
+	show_val_kb(m, "ForkCopied:     ", atomic_long_read(&nommu_bank_copied_pages));
 	/* Microseconds at the nominal 240 MHz: the worst and the most recent
 	 * time a context switch spent exchanging banked pages.
 	 */
