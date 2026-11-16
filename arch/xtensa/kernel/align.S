@@ -400,7 +400,7 @@ ENTRY(fast_unaligned)
 	wfr	f15, a3;	_j .Lload_fp_base;	.align 8
 
 #if !XCHAL_HAVE_BE
-	/* lsx/lsxu: QRST op1 8, op2 0 or 1; FP register r, lsxu writes the address to AR s */
+	/* lsx/lsxu: QRST op1 8, op2 0 or 1, FP register r, lsxu writes the address to AR s */
 .Lload_fpx:
 	extui	a5, a4, 16, 4
 	bnei	a5, 8, .Linvalid_instruction
@@ -425,7 +425,6 @@ ENTRY(fast_unaligned)
 	addx8	a4, a4, a5
 	jx	a4
 #endif
-
 
 .Linvalid_instruction:
 

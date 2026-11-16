@@ -692,9 +692,6 @@ c_show(struct seq_file *f, void *slot)
 		   this_cpu_ptr(&exc_table)->fast_handler_count,
 		   this_cpu_ptr(&exc_table)->fast_handler_total);
 
-
-
-
 	return 0;
 }
 
