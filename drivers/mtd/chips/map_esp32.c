@@ -17,6 +17,7 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/types.h>
+#include <asm/timex.h>
 
 static int map_esp32_read(struct mtd_info *, loff_t, size_t, size_t *, u_char *);
 static int map_esp32_write(struct mtd_info *, loff_t, size_t, size_t *, const u_char *);
@@ -69,6 +70,14 @@ struct esp32_ipc_flash {
 };
 
 static struct esp32_ipc_flash *flash_hw;
+
+/* how long core 1 sat with interrupts off; read in /sys/module/map_esp32/parameters */
+static unsigned int irqoff_ops, irqoff_over_8ms, irqoff_max_us, irqoff_max_code, irqoff_max_size;
+module_param(irqoff_ops, uint, 0444);
+module_param(irqoff_over_8ms, uint, 0444);
+module_param(irqoff_max_us, uint, 0444);
+module_param(irqoff_max_code, uint, 0444);
+module_param(irqoff_max_size, uint, 0444);
 
 static int esp32_ipc_flash_erase(struct esp32_ipc_flash *hw, u32 off, u32 size);
 static int esp32_ipc_flash_read(struct esp32_ipc_flash *hw, u32 off, u32 size,
@@ -215,6 +224,9 @@ static void __xipram esp32_ipc_flash_io_iram(struct esp32_ipc_flash_cmd *cmd)
 static int esp32_ipc_flash_io(struct esp32_ipc_flash *hw,
 			      struct esp32_ipc_flash_cmd *cmd)
 {
+	unsigned long t0, deadline = jiffies + 5 * HZ;
+	bool warned = false;
+	u32 us;
 	int ret;
 
 	WRITE_ONCE(cmd->remote_state, ESP32_IPC_FLASH_STATE_IDLE);
@@ -225,11 +237,27 @@ static int esp32_ipc_flash_io(struct esp32_ipc_flash *hw,
 	if (ret)
 		return ret;
 
-	while (READ_ONCE(cmd->remote_state) == ESP32_IPC_FLASH_STATE_IDLE)
+	while (READ_ONCE(cmd->remote_state) == ESP32_IPC_FLASH_STATE_IDLE) {
 		rmb();
+		if (!warned && time_after(jiffies, deadline)) {
+			warned = true;
+			pr_err("esp32 flash: core 0 has not answered in 5 s, code %u addr %#x size %u\n",
+			       cmd->code, cmd->addr, cmd->size);
+		}
+	}
 	if (READ_ONCE(cmd->remote_state) != ESP32_IPC_FLASH_STATE_READY)
 		return -EINVAL;
+	t0 = get_ccount();
 	esp32_ipc_flash_io_iram(cmd);
+	us = (get_ccount() - t0) / (ccount_freq / 1000000);
+	++irqoff_ops;
+	if (us > 8000)
+		++irqoff_over_8ms;
+	if (us > irqoff_max_us) {
+		irqoff_max_us = us;
+		irqoff_max_code = cmd->code;
+		irqoff_max_size = cmd->size;
+	}
 	return cmd->result ? -EINVAL : 0;
 }
 
