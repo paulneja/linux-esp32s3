@@ -16,6 +16,7 @@
 #include <linux/mtd/esp32-flash.h>
 #include <linux/mtd/mtd.h>
 #include <linux/mutex.h>
+#include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <uapi/mtd/esp32-flashmap.h>
@@ -66,21 +67,27 @@ static void cache_sync(unsigned long ctrl, unsigned long addr_reg, unsigned long
 	readl_poll_timeout_atomic(c, v, v & done, 0, 100000);
 }
 
-/* the window is reused for other blocks, so nothing of the old ones may stay cached */
+/*
+ * The window is reused for other blocks, so nothing of the old ones may stay
+ * cached. One page at a time: a sync over more than 256 KB held the cache
+ * long enough for core 0 to miss its watchdog.
+ */
 static void set_window(struct fmap *f, bool on)
 {
-	unsigned long size = (unsigned long)f->count * PAGE_64K;
-	bool locked = esp32_flash_lock();
+	for (u32 i = 0; i < f->count; i++) {
+		unsigned long at = (f->win + i) * PAGE_64K;
+		bool locked = esp32_flash_lock();
 
-	for (u32 i = 0; i < f->count; i++)
 		writel(on ? mtd_get_master_ofs(f->parent, (u64)f->block[i] * PAGE_64K) / PAGE_64K :
 			    MMU_INVALID, &mmu[f->win + i]);
-	cache_sync(DCACHE_SYNC_CTRL, DCACHE_SYNC_ADDR, DCACHE_SYNC_SIZE, DCACHE_INVALIDATE,
-		   DCACHE_SYNC_DONE, DBUS + f->win * PAGE_64K, size);
-	cache_sync(ICACHE_SYNC_CTRL, ICACHE_SYNC_ADDR, ICACHE_SYNC_SIZE, ICACHE_INVALIDATE,
-		   ICACHE_SYNC_DONE, IBUS + f->win * PAGE_64K, size);
-	if (locked)
-		esp32_flash_unlock();
+		cache_sync(DCACHE_SYNC_CTRL, DCACHE_SYNC_ADDR, DCACHE_SYNC_SIZE, DCACHE_INVALIDATE,
+			   DCACHE_SYNC_DONE, DBUS + at, PAGE_64K);
+		cache_sync(ICACHE_SYNC_CTRL, ICACHE_SYNC_ADDR, ICACHE_SYNC_SIZE, ICACHE_INVALIDATE,
+			   ICACHE_SYNC_DONE, IBUS + at, PAGE_64K);
+		if (locked)
+			esp32_flash_unlock();
+		cond_resched();
+	}
 }
 
 static loff_t to_parent(struct fmap *f, loff_t ofs)
