@@ -1237,11 +1237,7 @@ static u64 entity_base_slice(struct sched_entity *se)
 	if (entity_is_task(se)) {
 		struct mm_struct *mm = task_of(se)->mm;
 
-		/* Software bank copies can exceed the normal 0.75ms slice.
-		 * Keep normal fair scheduling, but amortize those copies instead
-		 * of immediately expiring the incoming task's CPU request.
-		 * Non-banked tasks and kernel workers retain their usual slice.
-		 */
+		/* Bank copies can outlast the base slice, so banked tasks get 50 ms. */
 		if (mm && mm->context.nommu_banks.next &&
 		    !list_empty(&mm->context.nommu_banks))
 			return max_t(u64, sysctl_sched_base_slice, 50000000ULL);
