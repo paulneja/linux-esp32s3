@@ -325,7 +325,7 @@ static struct console esp32s3_acm_console = {
 };
 
 static void esp32s3_acm_earlycon_write(struct console *con, const char *s,
-				      unsigned int n)
+				       unsigned int n)
 {
 	struct earlycon_device *dev = con->data;
 
@@ -350,7 +350,7 @@ static int esp32s3_acm_earlycon_read(struct console *con, char *s, unsigned int 
 #endif
 
 static int __init esp32s3_acm_early_console_setup(struct earlycon_device *device,
-						   const char *options)
+						  const char *options)
 {
 	if (!device->port.membase)
 		return -ENODEV;
@@ -433,7 +433,6 @@ static void esp32s3_acm_remove(struct platform_device *pdev)
 
 	uart_remove_one_port(&esp32s3_acm_reg, port);
 }
-
 
 static struct platform_driver esp32s3_acm_driver = {
 	.probe		= esp32s3_acm_probe,

@@ -517,7 +517,6 @@ static int esp32_uart_poll_get_char(struct uart_port *port)
 		return esp32_uart_read(port, UART_FIFO_REG);
 	else
 		return NO_POLL_CHAR;
-
 }
 #endif
 
@@ -767,7 +766,6 @@ static void esp32_uart_remove(struct platform_device *pdev)
 
 	uart_remove_one_port(&esp32_uart_reg, port);
 }
-
 
 static struct platform_driver esp32_uart_driver = {
 	.probe		= esp32_uart_probe,
