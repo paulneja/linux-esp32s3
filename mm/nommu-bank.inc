@@ -7,12 +7,8 @@
 static bool nommu_bank_trace;
 module_param_named(fork_bank_trace, nommu_bank_trace, bool, 0600);
 MODULE_PARM_DESC(fork_bank_trace, "Log successful NOMMU bank forks (default off)");
-/*
- * Ceiling on the banked memory a switch has to copy. It bounds the time
- * nommu_bank_switch() takes: budget roughly this many bytes of PSRAM traffic
- * per context switch between two banked processes. Chunks the MMU exchanges
- * cost almost nothing and count only against fork_bank_max_total.
- */
+
+/* Bounds the copying in nommu_bank_switch(). MMU-exchanged chunks don't count. */
 static unsigned long nommu_bank_max_bytes = 512UL * 1024;
 module_param_named(fork_bank_max_bytes, nommu_bank_max_bytes, ulong, 0644);
 MODULE_PARM_DESC(fork_bank_max_bytes,
@@ -23,21 +19,19 @@ module_param_named(fork_bank_max_total, nommu_bank_max_total, ulong, 0644);
 MODULE_PARM_DESC(fork_bank_max_total,
 		 "Largest private memory a fork may bank, in bytes (default 2097152)");
 #define NOMMU_BANK_MAX_TOTAL (READ_ONCE(nommu_bank_max_total))
+
 #define BANK_GFP (GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN)
 #define BANK_CHUNK		SZ_64K
 #define BANK_CHUNK_PAGES	(BANK_CHUNK >> PAGE_SHIFT)
 #define BANK_CHUNK_ORDER	ilog2(BANK_CHUNK_PAGES)
 
 /*
- * Shadow pages move between descriptors instead of being copied into a
- * private backup per process. For a region shared by N processes, one is
- * resident and the other N-1 hold a page set each: N-1 sets, not N. The
- * resident owner's descriptor carries no pages at all (count == 0), which is
- * what halves the cost of the first fork.
+ * Shadow pages move between descriptors on a switch. Of N processes sharing
+ * a region one is resident and the other N-1 hold a page set each. The
+ * resident owner's descriptor has count == 0.
  *
- * capacity is the region's page count, fixed when the descriptor is created.
- * NOMMU sys_brk() grows the heap inside the region without moving vm_top, so
- * every descriptor for one region agrees on it; the swap checks anyway.
+ * capacity is the region's page count. NOMMU brk() grows inside the region
+ * without moving vm_top, so it is the same for every descriptor of a region.
  */
 struct nommu_bank {
 	struct list_head link;
@@ -51,16 +45,10 @@ struct nommu_bank {
 atomic_long_t nommu_bank_shadow_pages = ATOMIC_LONG_INIT(0);
 atomic_long_t nommu_bank_recovered_pages = ATOMIC_LONG_INIT(0);
 
-/* Set from nommu_bank_switch(), which cannot print. Drained by the fork and
- * exit paths, which can. A single latch is enough: the first inconsistency
- * is the one worth seeing, and the model does not recover from it.
- */
+/* Set from nommu_bank_switch(), which cannot print. Fork and exit report it. */
 static bool nommu_bank_broken;
 
-/* Pages a context switch had to give up but could not free: free_page()
- * under the runqueue lock with interrupts off is not allowed. Pushed by the
- * switch, drained by fork and exit, which may sleep.
- */
+/* Pages the switch gives up but cannot free under the runqueue lock. Fork and exit free them. */
 static void *nommu_bank_orphans[64];
 static unsigned int nommu_bank_orphan_count;
 
@@ -72,10 +60,7 @@ static void bank_orphan_pages(struct nommu_bank *bank)
 		if (nommu_bank_orphan_count < ARRAY_SIZE(nommu_bank_orphans)) {
 			nommu_bank_orphans[nommu_bank_orphan_count++] = bank->pages[i];
 		} else {
-			/* The list is drained on every fork and exit, so it
-			 * filling up means something is very wrong. Leak the
-			 * page rather than free it from here.
-			 */
+			/* Full: leak the page rather than free it here. */
 			nommu_bank_broken = true;
 		}
 		bank->pages[i] = NULL;
@@ -113,28 +98,18 @@ static void bank_report_broken(const char *where)
 	dump_stack();
 }
 
-/* How long a context switch spends exchanging banked pages, in CPU cycles.
- * Reported in /proc/meminfo as ForkSwitchMax, in microseconds at the nominal
- * 240 MHz; write 0 to the fork_bank_switch_max parameter to clear it
- * before a measurement.
- */
+/* Switch time in CPU cycles. /proc/meminfo shows ForkSwitchMax in us at 240 MHz. */
 unsigned long nommu_bank_switch_max_cycles;
 unsigned long nommu_bank_switch_last_cycles;
 module_param_named(fork_bank_switch_max, nommu_bank_switch_max_cycles, ulong, 0644);
 
-/* A single-owner descriptor survives, but owns no backup pages. Keeping
- * that descriptor stable matters when another mm exits while fork sleeps
- * in bank_alloc(). Only the owning mm can replace its descriptor.
- */
+/* The descriptor stays valid with no pages. Only its owning mm replaces it. */
 static void bank_release_pages(struct nommu_bank *bank)
 {
 	unsigned int i;
+
 	for (i = 0; i < bank->count; i++) {
 		free_page((unsigned long)bank->pages[i]);
-		/* An owner sits at count 0 for its whole resident life, so a
-		 * stale pointer here would be a freed page reachable from a
-		 * live descriptor. Clear the slot with the page.
-		 */
 		bank->pages[i] = NULL;
 	}
 	atomic_long_sub(bank->count, &nommu_bank_shadow_pages);
@@ -214,10 +189,11 @@ static struct nommu_bank *bank_alloc(struct vm_region *region)
 	return bank;
 }
 
-/* IRQs off for ownership changes; no allocations or sleeping here. */
+/* IRQs off for ownership changes. No allocations or sleeping here. */
 static void bank_copy(struct nommu_bank *bank, bool save)
 {
 	unsigned int i;
+
 	for (i = 0; i < bank->count; i++) {
 		void *resident = (void *)(bank->region->vm_start + i * PAGE_SIZE);
 		if (save)
@@ -227,13 +203,7 @@ static void bank_copy(struct nommu_bank *bank, bool save)
 	}
 }
 
-/*
- * Exchange a resident page with a shadow page. Two loads and two stores per
- * word is exactly what the save-then-restore pair of memcpy() cost, so the
- * traffic per context switch does not change -- what changes is that the
- * outgoing process's data lands in the page set the incoming one vacated,
- * instead of needing a second set of its own.
- */
+/* Exchange a resident page with a shadow page. */
 static void bank_swap_page(void *resident, void *shadow)
 {
 	unsigned long *a = resident, *b = shadow;
@@ -335,10 +305,8 @@ static bool bank_mmu_chunk(void *resident, void **pages, unsigned int left)
 }
 
 /*
- * The cache is tagged by virtual address, so both windows are written back
- * under the old mapping and invalidated after the swap. Nothing may touch
- * them in between: interrupts off, and neither core 0 nor DMA reaches a
- * banked page.
+ * The cache is tagged by virtual address: write both windows back under the
+ * old mapping and invalidate them after the swap, with interrupts off.
  */
 static void bank_mmu_swap(void *resident, void *shadow)
 {
@@ -363,6 +331,7 @@ static void bank_mmu_swap(void *resident, void *shadow)
 	local_irq_restore(flags);
 	atomic_long_add(BANK_CHUNK_PAGES, &nommu_bank_mmu_pages);
 }
+
 static unsigned long bank_mmu_bytes(struct vm_region *region)
 {
 	unsigned long start = ALIGN(region->vm_start, BANK_CHUNK);
@@ -396,29 +365,22 @@ static void bank_exchange(struct nommu_bank *bank)
 	}
 }
 
-/* Whether the set may be handed from "from" to "to". Asked before anything
- * is touched: this runs inside switch_mm with interrupts off, where there is
- * no way to report a problem and no way to undo half a move. The receiver is
- * the outgoing resident owner, so it must hold nothing -- overwriting a live
- * pages[] would leak every page in it.
+/*
+ * Whether the set may move from "from" to "to". Checked before touching
+ * anything: switch_mm cannot report an error or undo half a move. The
+ * receiver is the outgoing owner and must hold no pages.
  */
 static bool bank_can_move(struct nommu_bank *to, struct nommu_bank *from)
 {
 	if (to->capacity != from->capacity || to->count) {
-		/* Cannot printk here: this is called under the runqueue lock
-		 * with interrupts off, and printk wakes the console thread,
-		 * which re-enters the scheduler. Latch it and let the next
-		 * fork or exit, which may sleep, report it.
-		 */
+		/* No printk under the runqueue lock. The next fork or exit reports it. */
 		nommu_bank_broken = true;
 		return false;
 	}
 	return true;
 }
 
-/* Hand the page set over: "from" gives up its pages, "to" takes them.
- * Only ever called when bank_can_move() has just returned true.
- */
+/* Only called right after bank_can_move() returned true. */
 static void bank_move_pages(struct nommu_bank *to, struct nommu_bank *from)
 {
 	unsigned int i;
@@ -448,39 +410,24 @@ void nommu_bank_switch(struct mm_struct *mm)
 		if (out == bank)
 			continue;
 		if (out) {
-			/* Swap in place: afterwards the region holds the incoming
-			 * process's data and bank->pages holds the outgoing one's,
-			 * so the pages simply change owner. Ask first: a refusal
-			 * here must leave the region exactly as it was, because
-			 * swapping and then failing to move the pages would give
-			 * the incoming process the outgoing one's memory.
-			 */
+			/* Check before swapping: a refusal must leave the region untouched. */
 			if (!bank_can_move(out, bank))
 				continue;
 			bank_exchange(bank);
 			bank_move_pages(out, bank);
 		} else {
-			/* Nobody owns what is resident: bank_detach() promotes an
-			 * heir on every departure, so this should be unreachable.
-			 * Restore from our own set and leave it alone -- freeing
-			 * pages here would be free_page() under the runqueue lock
-			 * with interrupts off. Ownership is not claimed either, so
-			 * the invariant "the owner holds no pages" still holds.
-			 * The pages cannot be freed from here -- that is
-			 * free_page() under the runqueue lock with interrupts
-			 * off -- so they go on the orphan list for the next
-			 * fork or exit to release. Ownership must be taken:
-			 * a region left without an owner makes every later
-			 * fork of it fail, and init hangs on its first one.
+			/*
+			 * Nobody owns the resident copy, which bank_detach()
+			 * should prevent. Restore from our own set and orphan
+			 * the pages (no free_page() under the runqueue lock).
+			 * Take ownership, or every later fork of the region
+			 * fails.
 			 */
 			bank_copy(bank, false);
 			bank_orphan_pages(bank);
 		}
 		region->bank_owner = bank;
 	}
-	/* get_ccount() wraps every 18 seconds at 240 MHz; a switch that took
-	 * that long is not a measurement worth keeping.
-	 */
 	nommu_bank_switch_last_cycles = get_ccount() - started;
 	if (nommu_bank_switch_last_cycles > nommu_bank_switch_max_cycles)
 		nommu_bank_switch_max_cycles = nommu_bank_switch_last_cycles;
@@ -506,12 +453,8 @@ static void bank_detach(struct vm_area_struct *vma)
 		struct nommu_bank *heir = list_next_entry(bank, siblings);
 
 		list_del_init(&bank->siblings);
-		/* The resident copy belonged to the process that is leaving, so
-		 * it is now dead. Promote a sibling: restore its saved state and
-		 * hand back the pages it no longer needs, which is the same
-		 * invariant a switch maintains -- the resident owner holds none.
-		 * UP only: free_page and kfree do not sleep here, and IRQ
-		 * exclusion also covers the switch list and a concurrent clone.
+		/* The resident copy died with its owner: restore a sibling's
+		 * state into it and release that sibling's pages. UP only.
 		 */
 		if (was_owner) {
 			bank_exchange(heir);
@@ -538,24 +481,14 @@ static int bank_clone(struct vm_area_struct *dst, struct vm_area_struct *src)
 	bank_report_broken("fork");
 	bank_drain_orphans();
 
-	/* Allocate the child first: sleeping here can let the last sibling
-	 * exit and release the parent's shadows. Recheck AFTER allocation.
-	 *
-	 * One page set, not two. Parent and child have identical memory at this
-	 * instant and the caller is resident, so the child's copy is the only
-	 * one that has to exist; the parent stays resident and owns no pages.
-	 * That is the difference between 2P and P for the first fork of a
-	 * region -- 552 KiB against 276 KiB for a bash of the measured size.
+	/* Allocate first: sleeping can let the last sibling exit. Recheck after.
+	 * Only the child gets a page set. The parent stays resident with none.
 	 */
 	child = bank_alloc(region);
 	if (!child)
 		return -ENOMEM;
 	parent = src->nommu_bank;
-	/* The process calling fork is running, so its memory is the resident
-	 * copy and its descriptor must be the region's owner. If that does not
-	 * hold, the resident bytes belong to somebody else and copying them
-	 * into the child would hand it the wrong memory: refuse instead.
-	 */
+	/* The caller is running, so its descriptor must own the resident copy. */
 	if (parent && WARN_ON_ONCE(region->bank_owner != parent)) {
 		bank_free(child);
 		return -EINVAL;
@@ -569,12 +502,7 @@ static int bank_clone(struct vm_area_struct *dst, struct vm_area_struct *src)
 		}
 	}
 	local_irq_save(flags);
-	/* One bank per region per mm. Two would make nommu_bank_switch() walk
-	 * the same region twice in one pass: the second visit swaps it back,
-	 * leaving the process on a stale snapshot with its live pages parked
-	 * in a descriptor that no longer owns them. dup_mmap's vm_usage check
-	 * should already prevent it, but that check exists for other reasons.
-	 */
+	/* One bank per region per mm, or the switch would walk it twice and swap it back. */
 	list_for_each_entry(existing, &dst->vm_mm->context.nommu_banks, link) {
 		if (existing->region == region) {
 			local_irq_restore(flags);
@@ -589,7 +517,6 @@ static int bank_clone(struct vm_area_struct *dst, struct vm_area_struct *src)
 		list_add_tail(&parent->link, &src->vm_mm->context.nommu_banks);
 		region->bank_owner = parent;
 	}
-	/* The calling process is resident, even if allocation scheduled. */
 	bank_copy(child, true);
 	dst->nommu_bank = child;
 	list_add_tail(&child->siblings, &parent->siblings);
@@ -602,6 +529,7 @@ unsigned long nommu_bank_pages(struct mm_struct *mm)
 {
 	struct nommu_bank *bank;
 	unsigned long flags, pages = 0;
+
 	local_irq_save(flags);
 	list_for_each_entry(bank, &mm->context.nommu_banks, link)
 		pages += bank->count;
@@ -617,10 +545,7 @@ int nommu_bank_dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
 	unsigned long bytes = 0, copied = 0, len, addr;
 	int ret;
 
-	/* mm_users also includes temporary /proc and ptrace references. They
-	 * are not extra executing threads. Reject actual CLONE_VM users only.
-	 * Holding mmap_lock already serializes readers of the VMA layout.
-	 */
+	/* mm_users also counts /proc and ptrace references. Reject only real CLONE_VM users. */
 	if (atomic_read(&oldmm->mm_users) > 1) {
 		struct task_struct *group, *task;
 		bool shared = false;
@@ -707,11 +632,7 @@ static void bank_access(struct vm_area_struct *vma, unsigned long addr,
 	struct nommu_bank *bank = vma->nommu_bank;
 	unsigned long flags;
 
-	/* len comes from __access_remote_vm() and is bounded only by the size
-	 * of the VMA, so cat /proc/PID/mem could ask for one 512 KiB memcpy
-	 * with interrupts off. The loop is already chunked to a page; keep the
-	 * exclusion inside it so the window is a page too.
-	 */
+	/* IRQs off per page, not per request, to bound the exclusion window. */
 	while (len) {
 		unsigned long offset = addr - bank->region->vm_start;
 		unsigned long chunk = min(len, PAGE_SIZE - offset_in_page(offset));
