@@ -15,7 +15,7 @@
 
 struct dt_overlay {
 	struct config_item item;
-	struct mutex lock;
+	struct mutex lock;	/* guards the fields below */
 	void *dtbo;
 	size_t size;
 	int ovcs_id;
