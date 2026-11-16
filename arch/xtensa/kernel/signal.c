@@ -45,6 +45,9 @@ struct rt_sigframe
 	} xtregs;
 	unsigned char retcode[6];
 	unsigned int window[4];
+	/* not in sigcontext, whose layout is ABI: an atomic interrupted
+	 * between wsr.scompare1 and s32c1i needs it back */
+	unsigned long scompare1;
 };
 
 #if defined(USER_SUPPORT_WINDOWED)
@@ -270,6 +273,10 @@ asmlinkage long xtensa_rt_sigreturn(void)
 
 	if (restore_sigcontext(regs, frame))
 		goto badframe;
+#if XCHAL_HAVE_S32C1I
+	if (__get_user(regs->scompare1, &frame->scompare1))
+		goto badframe;
+#endif
 
 	ret = regs->areg[2];
 
@@ -345,6 +352,9 @@ static int setup_frame(struct ksignal *ksig, sigset_t *set,
 	struct rt_sigframe *frame;
 	int err = 0, sig = ksig->sig;
 	unsigned long sp, ra, tp, ps;
+#if XCHAL_HAVE_S32C1I
+	unsigned long scompare1;
+#endif
 	unsigned long handler = (unsigned long)ksig->ka.sa.sa_handler;
 	unsigned long handler_fdpic_GOT = 0;
 	unsigned int base;
@@ -411,10 +421,20 @@ static int setup_frame(struct ksignal *ksig, sigset_t *set,
 	 * Return context not modified until this point.
 	 */
 
+#if XCHAL_HAVE_S32C1I
+	err |= __put_user(regs->scompare1, &frame->scompare1);
+	if (err)
+		return -EFAULT;
+	scompare1 = regs->scompare1;
+#endif
+
 	/* Set up registers for signal handler; preserve the threadptr */
 	tp = regs->threadptr;
 	ps = regs->ps;
 	start_thread(regs, handler, (unsigned long)frame);
+#if XCHAL_HAVE_S32C1I
+	regs->scompare1 = scompare1;
+#endif
 
 	/* Set up a stack frame for a call4 if userspace uses windowed ABI */
 	if (ps & PS_WOE_MASK) {
