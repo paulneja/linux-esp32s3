@@ -74,6 +74,7 @@
 #define HWORD_START	16
 #define	INSN_OP0	28
 #define	INSN_T		24
+#define	INSN_S		20
 #define	INSN_OP1	16
 
 .macro __ssa8r	r;		ssa8l	\r;		.endm
@@ -87,6 +88,7 @@
 #define HWORD_START	0
 #define	INSN_OP0	0
 #define	INSN_T		4
+#define	INSN_S		8
 #define	INSN_OP1	12
 
 .macro __ssa8r	r;		ssa8b	\r;		.endm
@@ -136,6 +138,8 @@
 #define OP0_L32I_N	0x8		/* load immediate narrow */
 #define OP0_S32I_N	0x9		/* store immediate narrow */
 #define OP0_LSAI	0x2		/* load/store */
+#define OP0_LSCI	0x3		/* FP load/store */
+#define OP1_LSIU	0x8		/* FP load, update the base */
 #define OP1_SI_MASK	0x4		/* OP1 bit set for stores */
 #define OP1_SI_BIT	2		/* OP1 bit number for stores */
 
@@ -175,6 +179,9 @@ ENTRY(fast_load_store)
 
 #if XCHAL_HAVE_DENSITY
 	_beqi	a0, OP0_L32I_N, 1f	# L32I.N, jump
+#endif
+#if XCHAL_HAVE_FP
+	beqi	a0, OP0_LSCI, .Lload_fp
 #endif
 	bnei	a0, OP0_LSAI, .Linvalid_instruction
 	/* 'store indicator bit' set, jump */
@@ -352,6 +359,53 @@ ENTRY(fast_unaligned)
 	/* We cannot handle this exception. */
 
 	.extern _kernel_exception
+#if XCHAL_HAVE_FP
+	/*
+	 * lsi/lsiu from where only 32-bit loads go (code run in place): the
+	 * word goes to FP register t, and for lsiu the address to AR s.
+	 */
+.Lload_fp:
+	extui	a5, a4, INSN_OP1, 4
+	beqz	a5, 1f
+	bnei	a5, OP1_LSIU, .Linvalid_instruction
+1:	bbsi.l	a8, 0, .Linvalid_instruction
+	bbsi.l	a8, 1, .Linvalid_instruction
+	l32i	a3, a8, 0
+	addi	a7, a7, 3
+	extui	a6, a4, INSN_T, 4
+	movi	a0, .Lwfr_table
+	addx8	a6, a6, a0
+	jx	a6
+
+	.align	8
+.Lwfr_table:
+	wfr	f0, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f1, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f2, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f3, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f4, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f5, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f6, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f7, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f8, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f9, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f10, a3;	_j .Lload_fp_base;	.align 8
+	wfr	f11, a3;	_j .Lload_fp_base;	.align 8
+	wfr	f12, a3;	_j .Lload_fp_base;	.align 8
+	wfr	f13, a3;	_j .Lload_fp_base;	.align 8
+	wfr	f14, a3;	_j .Lload_fp_base;	.align 8
+	wfr	f15, a3;	_j .Lload_fp_base;	.align 8
+
+.Lload_fp_base:
+	beqz	a5, .Lexit
+	mov	a3, a8
+	extui	a4, a4, INSN_S, 4
+	movi	a5, .Lload_table
+	addx8	a4, a4, a5
+	jx	a4
+#endif
+
+
 .Linvalid_instruction:
 
 	movi	a4, 0
