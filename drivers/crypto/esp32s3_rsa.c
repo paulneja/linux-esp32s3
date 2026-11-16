@@ -477,13 +477,6 @@ static void esp_rsa_selftest(void)
 	}
 }
 
-/* The accelerator clears its memory after being powered up and reports that
- * through RSA_QUERY_CLEAN. This used to spin without a bound, so a block that
- * never answered -- the firmware hands it over with periph_module_enable, and
- * if that has not happened the register reads zero forever -- stopped the boot
- * dead, with nothing printed. It is a documented hazard in DEVELOPMENT.md
- * (incident 6) that had no fix. Time it out and let the driver fail instead.
- */
 static int rsa_hw_enable(void)
 {
 	u32 v;
@@ -491,9 +484,6 @@ static int rsa_hw_enable(void)
 
 	v = readl(sys + SYS_RSA_PD_CTRL);
 	writel(v & ~RSA_MEM_PD_BIT, sys + SYS_RSA_PD_CTRL);
-	/* Clearing 4 KiB of accelerator memory takes microseconds; a hundred
-	 * milliseconds is four orders of magnitude of margin.
-	 */
 	for (i = 0; i < 100000; i++) {
 		if (readl(rsa + RSA_QUERY_CLEAN) == 1) {
 			writel(0, rsa + RSA_INT_ENA);

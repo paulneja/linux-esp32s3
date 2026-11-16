@@ -55,14 +55,25 @@ static LIST_HEAD(maps);
 static u32 __iomem *mmu;
 static DECLARE_BITMAP(window, MMU_ENTRIES);
 
+/* the sync size registers count cache lines, not bytes */
+static u32 dcache_lines(unsigned long bytes)
+{
+	return bytes / (16 << ((readl((void __iomem *)EXTMEM) >> 3) & 3));
+}
+
+static u32 icache_lines(unsigned long bytes)
+{
+	return bytes / (16 << ((readl((void __iomem *)(EXTMEM + 0x60)) >> 3) & 1));
+}
+
 static void cache_sync(unsigned long ctrl, unsigned long addr_reg, unsigned long size_reg,
-		       u32 op, u32 done, unsigned long addr, unsigned long size)
+		       u32 op, u32 done, unsigned long addr, u32 lines)
 {
 	void __iomem *c = (void __iomem *)ctrl;
 	u32 v;
 
 	writel(addr, (void __iomem *)addr_reg);
-	writel(size, (void __iomem *)size_reg);
+	writel(lines, (void __iomem *)size_reg);
 	writel(op, c);
 	readl_poll_timeout_atomic(c, v, v & done, 0, 100000);
 }
@@ -81,9 +92,9 @@ static void set_window(struct fmap *f, bool on)
 		writel(on ? mtd_get_master_ofs(f->parent, (u64)f->block[i] * PAGE_64K) / PAGE_64K :
 			    MMU_INVALID, &mmu[f->win + i]);
 		cache_sync(DCACHE_SYNC_CTRL, DCACHE_SYNC_ADDR, DCACHE_SYNC_SIZE, DCACHE_INVALIDATE,
-			   DCACHE_SYNC_DONE, DBUS + at, PAGE_64K);
+			   DCACHE_SYNC_DONE, DBUS + at, dcache_lines(PAGE_64K));
 		cache_sync(ICACHE_SYNC_CTRL, ICACHE_SYNC_ADDR, ICACHE_SYNC_SIZE, ICACHE_INVALIDATE,
-			   ICACHE_SYNC_DONE, IBUS + at, PAGE_64K);
+			   ICACHE_SYNC_DONE, IBUS + at, icache_lines(PAGE_64K));
 		if (locked)
 			esp32_flash_unlock();
 		cond_resched();
