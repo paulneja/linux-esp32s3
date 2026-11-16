@@ -33,7 +33,7 @@ struct esp32_ipc_adc_cmd {
 struct esp32s3_adc {
 	void *ipc;
 	u32 ipc_addr;
-	struct mutex lock;
+	struct mutex lock;	/* one request at a time */
 	u32 seq;
 	struct esp32_ipc_adc_cmd *cmd;
 };
@@ -202,4 +202,4 @@ static struct platform_driver esp32s3_adc_driver = {
 module_platform_driver(esp32s3_adc_driver);
 
 MODULE_DESCRIPTION("ESP32-S3 ADC1 through the firmware IPC");
-MODULE_LICENSE("GPL");
+MODULE_LICENSE("GPL v2");
