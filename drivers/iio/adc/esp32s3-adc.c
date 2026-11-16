@@ -19,7 +19,7 @@
 #define ESP32S3_ADC_BITS	12
 #define ESP32S3_ADC_SPAN_MV	3100
 
-/* shared with the firmware; it writes done last */
+/* shared with the firmware, which writes done last */
 struct esp32_ipc_adc_cmd {
 	u32 seq;
 	u32 channel;

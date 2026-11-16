@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * mkdir /sys/kernel/config/device-tree/overlays/x, write a .dtbo to x/dtbo
- * and it is applied; rmdir x takes it off. Same layout as the RPi kernels.
+ * and it is applied. rmdir x takes it off. Same layout as the RPi kernels.
  */
 #include <linux/configfs.h>
 #include <linux/init.h>

@@ -377,7 +377,7 @@ static int __init fmap_init(void)
 	mmu = ioremap(MMU_TABLE, MMU_ENTRIES * 4);
 	if (!mmu)
 		return -ENOMEM;
-	/* what the firmware left invalid is the window; the rest is taken */
+	/* entries the firmware left invalid are the window, the rest are taken */
 	for (int i = 0; i < MMU_ENTRIES; i++)
 		if (!(readl(&mmu[i]) & MMU_INVALID))
 			set_bit(i, window);

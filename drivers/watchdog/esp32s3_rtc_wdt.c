@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * ESP32-S3 RTC watchdog (RWDT). The firmware on the other core keeps the two
- * timer-group watchdogs for itself; the RTC one is left off by the
+ * timer-group watchdogs for itself. The RTC one is left off by the
  * bootloader and resets the whole chip, both cores, when it runs out.
  */
 #include <linux/math64.h>
@@ -27,7 +27,7 @@
 
 #define STG_RESET_RTC	4
 #define RESET_LEN_3_2US	7
-/* RC_SLOW is only roughly 136 kHz; the firmware measures it at boot */
+/* RC_SLOW is only roughly 136 kHz, the firmware measures it at boot */
 #define SLOW_CLK_HZ	136000
 
 struct esp32s3_wdt {
@@ -104,7 +104,7 @@ static int esp32s3_wdt_probe(struct platform_device *pdev)
 	if (IS_ERR(w->rtc))
 		return dev_err_probe(dev, PTR_ERR(w->rtc), "no rtc regmap\n");
 
-	/* microseconds per tick, 19 fraction bits; 0 or nonsense: the nominal */
+	/* microseconds per tick, 19 fraction bits, the nominal rate if 0 or nonsense */
 	regmap_read(w->rtc, STORE1, &cfg);
 	w->hz = cfg ? div_u64(1000000ULL << 19, cfg) : 0;
 	if (w->hz < 10000 || w->hz > 200000)
