@@ -15,6 +15,7 @@
 #include <linux/serial_core.h>
 #include <linux/slab.h>
 #include <linux/tty_flip.h>
+#include <asm/timex.h>
 #include <asm/serial.h>
 
 #define DRIVER_NAME	"esp32-uart"
@@ -31,6 +32,7 @@
 #define UART_INT_CLR_REG		0x10
 #define UART_RXFIFO_FULL_INT			BIT(0)
 #define UART_TXFIFO_EMPTY_INT			BIT(1)
+#define UART_RXFIFO_OVF_INT			BIT(4)
 #define UART_BRK_DET_INT			BIT(7)
 #define UART_CLKDIV_REG			0x14
 #define ESP32_UART_CLKDIV			GENMASK(19, 0)
@@ -57,6 +59,7 @@
 #define UART_STOP_BIT_NUM			GENMASK(5, 4)
 #define UART_STOP_BIT_NUM_1			1
 #define UART_STOP_BIT_NUM_2			3
+#define UART_RXFIFO_RST				BIT(17)
 #define UART_SW_RTS				BIT(6)
 #define UART_SW_DTR				BIT(7)
 #define UART_LOOPBACK				BIT(14)
@@ -251,11 +254,15 @@ static void esp32_uart_put_char(struct uart_port *port, u8 c)
 
 static void esp32_uart_put_char_sync(struct uart_port *port, u8 c)
 {
-	unsigned long timeout = jiffies + HZ;
+	/* the console writes with interrupts off, so jiffies stand still:
+	 * cycles, and ccount_freq is still 0 before time_init()
+	 */
+	u32 second = ccount_freq ?: 240000000;
+	u32 start = get_ccount();
 
 	while (esp32_uart_tx_fifo_cnt(port) >= ESP32_UART_TX_FIFO_SIZE) {
-		if (time_after(jiffies, timeout)) {
-			dev_warn(port->dev, "timeout waiting for TX FIFO\n");
+		if (get_ccount() - start > second) {
+			dev_warn_once(port->dev, "timeout waiting for TX FIFO\n");
 			return;
 		}
 		cpu_relax();
@@ -297,6 +304,19 @@ static irqreturn_t esp32_uart_int(int irq, void *dev_id)
 
 	status = esp32_uart_read(port, UART_INT_ST_REG);
 
+	if (status & UART_RXFIFO_OVF_INT) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&port->lock, flags);
+		++port->icount.overrun;
+		tty_insert_flip_char(&port->state->port, 0, TTY_OVERRUN);
+		/* as ESP-IDF does: after an overflow the FIFO is not trusted */
+		esp32_uart_write(port, UART_CONF0_REG,
+				 esp32_uart_read(port, UART_CONF0_REG) | UART_RXFIFO_RST);
+		esp32_uart_write(port, UART_CONF0_REG,
+				 esp32_uart_read(port, UART_CONF0_REG) & ~UART_RXFIFO_RST);
+		spin_unlock_irqrestore(&port->lock, flags);
+	}
 	if (status & (UART_RXFIFO_FULL_INT | UART_BRK_DET_INT))
 		esp32_uart_rxint(port);
 	if (status & UART_TXFIFO_EMPTY_INT)
@@ -344,8 +364,10 @@ static int esp32_uart_startup(struct uart_port *port)
 	esp32_uart_write(port, UART_CONF1_REG,
 			 (1 << UART_RXFIFO_FULL_THRHD_SHIFT) |
 			 (1 << port_variant(port)->txfifo_empty_thrhd_shift));
-	esp32_uart_write(port, UART_INT_CLR_REG, UART_RXFIFO_FULL_INT | UART_BRK_DET_INT);
-	esp32_uart_write(port, UART_INT_ENA_REG, UART_RXFIFO_FULL_INT | UART_BRK_DET_INT);
+	esp32_uart_write(port, UART_INT_CLR_REG,
+			 UART_RXFIFO_FULL_INT | UART_BRK_DET_INT | UART_RXFIFO_OVF_INT);
+	esp32_uart_write(port, UART_INT_ENA_REG,
+			 UART_RXFIFO_FULL_INT | UART_BRK_DET_INT | UART_RXFIFO_OVF_INT);
 	spin_unlock_irqrestore(&port->lock, flags);
 
 	return ret;
