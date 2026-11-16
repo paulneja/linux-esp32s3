@@ -182,6 +182,9 @@ ENTRY(fast_load_store)
 #endif
 #if XCHAL_HAVE_FP
 	beqi	a0, OP0_LSCI, .Lload_fp
+#if !XCHAL_HAVE_BE
+	beqz	a0, .Lload_fpx
+#endif
 #endif
 	bnei	a0, OP0_LSAI, .Linvalid_instruction
 	/* 'store indicator bit' set, jump */
@@ -396,6 +399,24 @@ ENTRY(fast_unaligned)
 	wfr	f14, a3;	_j .Lload_fp_base;	.align 8
 	wfr	f15, a3;	_j .Lload_fp_base;	.align 8
 
+#if !XCHAL_HAVE_BE
+	/* lsx/lsxu: QRST op1 8, op2 0 or 1; FP register r, lsxu writes the address to AR s */
+.Lload_fpx:
+	extui	a5, a4, 16, 4
+	bnei	a5, 8, .Linvalid_instruction
+	extui	a5, a4, 20, 4
+	bgeui	a5, 2, .Linvalid_instruction
+	bbsi.l	a8, 0, .Linvalid_instruction
+	bbsi.l	a8, 1, .Linvalid_instruction
+	l32i	a3, a8, 0
+	addi	a7, a7, 3
+	extui	a6, a4, INSN_OP1, 4
+	movi	a0, .Lwfr_table
+	addx8	a6, a6, a0
+	jx	a6
+#endif
+
+	/* a5 non-zero: the update form, the address goes to AR s */
 .Lload_fp_base:
 	beqz	a5, .Lexit
 	mov	a3, a8
