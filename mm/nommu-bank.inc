@@ -650,8 +650,13 @@ checked_users:
 				return -EOPNOTSUPP;
 			continue; /* Read-only XIP mappings stay shared. */
 		}
-		/* RAM executable mappings need a separate I/D cache protocol. */
-		if (src->vm_file && (src->vm_flags & VM_EXEC))
+		/*
+		 * RAM executable mappings need a separate I/D cache protocol: a
+		 * switch writes the data cache back but leaves the instruction
+		 * cache over the code bus alias as it was. Anonymous ones, a
+		 * jit's buffer, too.
+		 */
+		if (src->vm_flags & VM_EXEC)
 			return -EOPNOTSUPP;
 		if (src->vm_region->vm_usage != 1 && !src->nommu_bank)
 			return -EOPNOTSUPP;
