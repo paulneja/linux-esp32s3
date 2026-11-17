@@ -1514,6 +1514,10 @@ int vm_munmap(unsigned long addr, size_t len)
 	struct mm_struct *mm = current->mm;
 	int ret;
 
+	/* do_mmap handed an executable map out at its code bus address */
+	if (IS_ENABLED(CONFIG_XTENSA_PLATFORM_ESP32) && addr >= 0x42000000 && addr < 0x44000000)
+		addr -= 0x42000000 - 0x3c000000;
+
 	mmap_write_lock(mm);
 	ret = do_munmap(mm, addr, len, NULL);
 	mmap_write_unlock(mm);
