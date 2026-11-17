@@ -21,8 +21,9 @@
 #include <linux/string.h>
 #include <linux/kernel.h>
 #include <linux/cache.h>
-#include <linux/io.h>
-#include <linux/iopoll.h>
+#ifdef CONFIG_XTENSA_PLATFORM_ESP32
+#include <platform/cache.h>
+#endif
 
 static int
 decode_calln_opcode (unsigned char *location)
@@ -207,49 +208,10 @@ int apply_relocate_add(Elf32_Shdr *sechdrs,
  * through the instruction cache, two caches of the same PSRAM: write the
  * first back and drop the second over the module before it runs.
  */
-#define EXTMEM			0x600c4000
-#define DCACHE_SYNC_CTRL	(EXTMEM + 0x28)
-#define DCACHE_SYNC_ADDR	(EXTMEM + 0x2c)
-#define DCACHE_SYNC_SIZE	(EXTMEM + 0x30)
-#define DCACHE_WRITEBACK	BIT(1)
-#define DCACHE_SYNC_DONE	BIT(3)
-#define ICACHE_SYNC_CTRL	(EXTMEM + 0x88)
-#define ICACHE_SYNC_ADDR	(EXTMEM + 0x8c)
-#define ICACHE_SYNC_SIZE	(EXTMEM + 0x90)
-#define ICACHE_INVALIDATE	BIT(0)
-#define ICACHE_SYNC_DONE	BIT(1)
-
-/* the sync size registers count cache lines of the given size, not bytes */
-static void cache_sync(unsigned long ctrl, unsigned long addr_reg, unsigned long size_reg,
-		       u32 op, u32 done, unsigned long addr, unsigned long size, u32 line)
-{
-	void __iomem *c = (void __iomem *)ctrl;
-	u32 v;
-
-	size += addr & (line - 1);
-	addr &= ~(unsigned long)(line - 1);
-	writel(addr, (void __iomem *)addr_reg);
-	writel(DIV_ROUND_UP(size, line), (void __iomem *)size_reg);
-	writel(op, c);
-	readl_poll_timeout_atomic(c, v, v & done, 0, 100000);
-}
-
 int module_finalize(const Elf_Ehdr *hdr, const Elf_Shdr *sechdrs, struct module *mod)
 {
-	for_each_mod_mem_type(type) {
-		unsigned long base = (unsigned long)mod->mem[type].base;
-		unsigned long size = mod->mem[type].size;
-
-		if (!size || base < 0x3c000000 || base >= 0x3e000000)
-			continue;
-		cache_sync(DCACHE_SYNC_CTRL, DCACHE_SYNC_ADDR, DCACHE_SYNC_SIZE,
-			   DCACHE_WRITEBACK, DCACHE_SYNC_DONE, base, size,
-			   16 << ((readl((void __iomem *)EXTMEM) >> 3) & 3));
-		cache_sync(ICACHE_SYNC_CTRL, ICACHE_SYNC_ADDR, ICACHE_SYNC_SIZE,
-			   ICACHE_INVALIDATE, ICACHE_SYNC_DONE,
-			   base + (0x42000000 - 0x3c000000), size,
-			   16 << ((readl((void __iomem *)(EXTMEM + 0x60)) >> 3) & 1));
-	}
+	for_each_mod_mem_type(type)
+		esp32_cache_sync((unsigned long)mod->mem[type].base, mod->mem[type].size);
 	return 0;
 }
 #endif
