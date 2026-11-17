@@ -138,6 +138,12 @@ void local_flush_cache_range(struct vm_area_struct *vma,
 void local_flush_cache_page(struct vm_area_struct *vma,
 		unsigned long address, unsigned long pfn);
 
+#elif defined(CONFIG_XTENSA_PLATFORM_ESP32)
+
+/* the caches are the PSRAM's, outside the core: see platforms/esp32 */
+void esp32_flush_icache_range(unsigned long start, unsigned long end);
+#define flush_icache_range esp32_flush_icache_range
+
 #else
 
 #define flush_icache_range local_flush_icache_range
