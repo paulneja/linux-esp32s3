@@ -1940,6 +1940,12 @@ ENTRY(system_call)
 	l32i	a7, abi_saved0, PT_AREG2
 	s32i	a7, abi_saved0, PT_SYSCALL
 
+#ifndef CONFIG_MMU
+	mov	abi_arg0, abi_saved0
+	abi_call	nommu_stack_check
+	l32i	a7, abi_saved0, PT_SYSCALL
+#endif
+
 	GET_THREAD_INFO(a4, a1)
 	l32i	abi_saved1, a4, TI_FLAGS
 	movi	a4, _TIF_WORK_MASK

@@ -541,6 +541,36 @@ long arch_ptrace(struct task_struct *child, long request,
 	return ret;
 }
 
+#ifndef CONFIG_MMU
+/* without an mmu a stack that ran past its mapping writes over someone else, so kill it at its next syscall */
+void nommu_stack_check(struct pt_regs *regs)
+{
+	struct mm_struct *mm = current->mm;
+	unsigned long sp = regs->areg[1];
+	struct vm_area_struct *vma;
+
+	if (!mm || (sp > mm->start_brk && sp <= mm->start_stack))
+		return;
+	if (!mmap_read_trylock(mm))
+		return;
+	vma = vma_lookup(mm, sp);
+	if (!vma)
+		vma = vma_lookup(mm, sp - 1);
+	if (vma && !(vma->vm_flags & VM_WRITE))
+		vma = NULL;
+	mmap_read_unlock(mm);
+	if (vma)
+		return;
+
+	pr_warn_ratelimited("%s[%d]: stack pointer %08lx is outside its mappings, stack %08lx-%08lx, pc %08lx: killed\n",
+			    current->comm, task_pid_nr(current), sp,
+			    mm->start_brk, mm->start_stack, regs->pc);
+	regs->syscall = NO_SYSCALL;
+	regs->areg[2] = -ENOSYS;
+	force_fatal_sig(SIGSEGV);
+}
+#endif
+
 int do_syscall_trace_enter(struct pt_regs *regs)
 {
 	if (regs->syscall == NO_SYSCALL)
