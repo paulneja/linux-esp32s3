@@ -90,8 +90,9 @@
 #define DBADDR		0x88
 #define IDSTS		0x8c
 #define IDINTEN		0x90
-#define  ID_ERR		(BIT(2) | BIT(4) | BIT(5))
+#define  ID_ERR		(BIT(2) | BIT(4))
 #define  ID_AI		BIT(9)
+#define CARDTHRCTL	0x100
 #define FIFO		0x200
 #define CLOCK		0x800
 
@@ -144,6 +145,8 @@ struct esp_host {
 	size_t pio_pos, pio_len;
 	u32 events;
 	u32 id_events;
+	u32 acc;
+	u32 id_acc;
 	unsigned long deadline;
 	struct delayed_work timeout;
 };
@@ -311,6 +314,8 @@ static void start_request(struct esp_host *h, struct esp_slot *s, struct mmc_req
 	spin_lock_irqsave(&h->lock, flags);
 	h->events = 0;
 	h->id_events = 0;
+	h->acc = 0;
+	h->id_acc = 0;
 	wr(h, RINTSTS, ~(INT_SDIO(0) | INT_SDIO(1)));
 	wr(h, IDSTS, ~0);
 	spin_unlock_irqrestore(&h->lock, flags);
@@ -385,33 +390,42 @@ static void step(struct esp_host *h, u32 ev, u32 id_ev)
 {
 	struct mmc_request *mrq = h->mrq;
 	struct mmc_data *data = mrq->data;
+	u32 acc;
 
 	if (h->pio && h->data_wait && (ev & (INT_PIO | INT_DTO)))
 		pio_pump(h);
+	h->acc |= ev & ~INT_PIO;
+	h->id_acc |= id_ev;
+	acc = h->acc;
 
-	if (h->cmd == mrq->cmd && (ev & (INT_CD | INT_CMD_ERR))) {
-		read_resp(h, mrq->cmd, ev);
-		if (mrq->cmd->error && data) {
-			reset_fifo_dma(h);
-			h->data_wait = false;
-			data->error = mrq->cmd->error;
-			goto stop;
-		}
+	/* a command error comes before CMD_DONE or with it, not instead */
+	if (h->cmd == mrq->cmd && (acc & INT_CD)) {
+		read_resp(h, mrq->cmd, acc);
+		h->acc &= ~(INT_CD | INT_CMD_ERR);
 		h->cmd = NULL;
 		if (!data) {
 			finish(h);
 			return;
 		}
+		if (mrq->cmd->error) {
+			reset_fifo_dma(h);
+			h->data_wait = false;
+			data->error = mrq->cmd->error;
+			goto stop;
+		}
 		if (!h->data_wait)
 			goto stop;
 	}
 
-	if (h->data_wait && (ev & (INT_DTO | INT_DATA_ERR) || id_ev & ID_ERR)) {
+	/* DATA_OVER ends the data after an error too, but for a start bit one */
+	if (h->data_wait && (acc & (INT_DTO | INT_SBE) || h->id_acc)) {
 		h->data_wait = false;
-		if (ev & INT_DCRC)
+		if (acc & INT_DCRC)
 			data->error = -EILSEQ;
-		else if (ev & (INT_DRTO | INT_DATA_ERR) || id_ev & ID_ERR)
+		else if (acc & INT_DATA_ERR || h->id_acc)
 			data->error = -ETIMEDOUT;
+		h->acc &= ~(INT_DTO | INT_DATA_ERR);
+		h->id_acc = 0;
 		if (data->error) {
 			reset_fifo_dma(h);
 		} else {
@@ -429,8 +443,9 @@ static void step(struct esp_host *h, u32 ev, u32 id_ev)
 		goto stop;
 	}
 
-	if (h->cmd && h->cmd == mrq->stop && (ev & (INT_CD | INT_CMD_ERR))) {
-		read_resp(h, mrq->stop, ev);
+	if (h->cmd && h->cmd == mrq->stop && (acc & INT_CD)) {
+		read_resp(h, mrq->stop, acc);
+		h->acc &= ~(INT_CD | INT_CMD_ERR);
 		finish(h);
 	}
 	return;
@@ -446,12 +461,18 @@ stop:
 static irqreturn_t esp_irq(int irq, void *dev_id)
 {
 	struct esp_host *h = dev_id;
-	u32 ev, id_ev, sdio;
+	u32 ev, id_raw, id_ev, sdio;
 	irqreturn_t ret = IRQ_NONE;
 
 	spin_lock(&h->lock);
 	ev = rd(h, MINTSTS);
-	id_ev = rd(h, IDSTS) & ID_ERR;
+	/* the summary bits stick until written back with the rest */
+	id_raw = rd(h, IDSTS);
+	id_ev = id_raw & ID_ERR;
+	if (id_raw) {
+		wr(h, IDSTS, id_raw);
+		ret = IRQ_HANDLED;
+	}
 	sdio = ev & (INT_SDIO(0) | INT_SDIO(1));
 	if (sdio) {
 		rmw(h, INTMASK, sdio, 0);
@@ -463,7 +484,6 @@ static irqreturn_t esp_irq(int irq, void *dev_id)
 		rmw(h, INTMASK, ev & INT_PIO, 0);
 	if (ev || id_ev) {
 		wr(h, RINTSTS, ev);
-		wr(h, IDSTS, id_ev);
 		h->events |= ev;
 		h->id_events |= id_ev;
 		ret = IRQ_WAKE_THREAD;
@@ -572,8 +592,6 @@ static void esp_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 		if (!IS_ERR(mmc->supply.vmmc))
 			mmc_regulator_set_ocr(mmc, mmc->supply.vmmc, ios->vdd);
 		rmw(h, PWREN, 0, bit);
-		break;
-	case MMC_POWER_ON:
 		s->init = true;
 		break;
 	case MMC_POWER_OFF:
@@ -806,6 +824,8 @@ static int esp_probe(struct platform_device *pdev)
 	wr(h, RINTSTS, ~0);
 	wr(h, INTMASK, INT_CD | INT_DTO | INT_CMD_ERR | INT_DATA_ERR);
 	wr(h, TMOUT, ~0);
+	/* no busy clear interrupt, bit 13 stays a start bit error */
+	wr(h, CARDTHRCTL, 0);
 	h->fifo_depth = FIELD_GET(GENMASK(27, 16), rd(h, FIFOTH)) + 1;
 	if (h->pio) {
 		/* half full either way, single transfers */
