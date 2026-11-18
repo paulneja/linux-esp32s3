@@ -513,7 +513,8 @@ EXPORT_SYMBOL_GPL(iomap_split_ioend);
 
 static int __init iomap_ioend_init(void)
 {
-	const unsigned int nr_mempool_entries = 4 * (PAGE_SIZE / SECTOR_SIZE);
+	const unsigned int nr_mempool_entries =
+		IS_ENABLED(CONFIG_BASE_SMALL) ? 2 : 4 * (PAGE_SIZE / SECTOR_SIZE);
 	int error;
 
 	error = bioset_init(&iomap_ioend_bioset, nr_mempool_entries,
