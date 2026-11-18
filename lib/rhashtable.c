@@ -26,7 +26,7 @@
 #include <linux/err.h>
 #include <linux/export.h>
 
-#define HASH_DEFAULT_SIZE	64UL
+#define HASH_DEFAULT_SIZE	(IS_ENABLED(CONFIG_BASE_SMALL) ? 8UL : 64UL)
 #define HASH_MIN_SIZE		4U
 
 union nested_table {
