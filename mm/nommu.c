@@ -920,7 +920,9 @@ static int do_mmap_shared_file(struct vm_area_struct *vma)
  * User memory is never moved, the flag only keeps it in pageblocks away from
  * the slab so what a process frees at exit joins up again. When a piece that
  * big is not there the clean cache and the slab go as w drop_caches and the
- * allocation is tried once more.
+ * allocation is tried once more. It never calls the OOM killer: every task
+ * has an rss of 0 here, it picks by oom_score_adj alone, kills udhcpc and the
+ * few pages that frees are not the piece the caller wanted.
  */
 static DEFINE_MUTEX(nommu_drop_lock);
 static unsigned long nommu_drop_count;
@@ -940,7 +942,8 @@ static void *nommu_alloc_user(size_t size)
 	if (!base) {
 		nommu_drop_count++;
 		drop_pagecache_and_slab();
-		base = alloc_pages_exact(size, GFP_KERNEL | __GFP_MOVABLE);
+		base = alloc_pages_exact(size, GFP_KERNEL | __GFP_MOVABLE |
+					 __GFP_RETRY_MAYFAIL | __GFP_NOWARN);
 	}
 	mutex_unlock(&nommu_drop_lock);
 	return base;
