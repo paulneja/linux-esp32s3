@@ -75,3 +75,4 @@ obj-y				+= keba/
 obj-y				+= amd-sbi/
 obj-$(CONFIG_MISC_RP1)		+= rp1/
 obj-$(CONFIG_ESP32_IPC)		+= esp32-ipc.o
+obj-$(CONFIG_C6LINK)		+= c6link.o
