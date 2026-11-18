@@ -72,6 +72,13 @@
 			enable-gpios = <&clk_gpio0 11 0>;
 		};
 
+		sdmmc_clk: sdmmc_clk {
+			#clock-cells = <0>;
+			compatible = "gpio-gate-clock";
+			clocks = <&clk 2>;
+			enable-gpios = <&clk_gpio1 7 0>;
+		};
+
 		usb_clk: usb_clk {
 			#clock-cells = <0>;
 			compatible = "gpio-gate-clock";
@@ -249,6 +256,21 @@
 			clocks = <&uart2_clk>;
 			resets = <&reset 41>;
 			reset-names = "reset";
+			status = "disabled";
+		};
+
+		/* slot@0 and slot@1 children, each w its own pinctrl. The
+		 * second reg is internal SRAM the core 0 firmware keeps out of
+		 * its heap for the IDMAC, which cannot reach PSRAM. */
+		sdmmc: mmc@60028000 {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			compatible = "esp,esp32s3-sdmmc";
+			reg = <0x60028000 0x1000
+			       0x3fce0000 0x8000>;
+			interrupts = <30 17 0>; /* SDIO host, external IRQ17, CPU0 */
+			clocks = <&sdmmc_clk>;
+			resets = <&reset 39>;
 			status = "disabled";
 		};
 
