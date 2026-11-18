@@ -511,7 +511,11 @@ static u32 log_buf_len = __LOG_BUF_LEN;
  * descriptors that will be available. Underestimating is better than
  * overestimating (too many available descriptors is better than not enough).
  */
+#ifdef CONFIG_BASE_SMALL
+#define PRB_AVGBITS 6	/* records are about 55 characters, half the infos is plenty */
+#else
 #define PRB_AVGBITS 5	/* 32 character average length */
+#endif
 
 #if CONFIG_LOG_BUF_SHIFT <= PRB_AVGBITS
 #error CONFIG_LOG_BUF_SHIFT value too small.
