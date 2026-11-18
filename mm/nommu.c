@@ -964,7 +964,9 @@ static int do_mmap_private(struct vm_area_struct *vma,
 	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
 		total = point;
 
-	base = alloc_pages_exact(total << PAGE_SHIFT, GFP_KERNEL);
+	/* never moved, the flag keeps user memory in pageblocks away from the
+	 * slab so what a process frees at exit joins up again */
+	base = alloc_pages_exact(total << PAGE_SHIFT, GFP_KERNEL | __GFP_MOVABLE);
 	if (!base)
 		goto enomem;
 

@@ -24,6 +24,7 @@ MODULE_PARM_DESC(fork_bank_max_total,
 		 "Largest private memory a fork may bank, in bytes (default 2097152)");
 #define NOMMU_BANK_MAX_TOTAL (READ_ONCE(nommu_bank_max_total))
 #define BANK_GFP (GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN)
+#define BANK_PAGE_GFP (BANK_GFP | __GFP_MOVABLE)
 #define BANK_CHUNK		SZ_64K
 #define BANK_CHUNK_PAGES	(BANK_CHUNK >> PAGE_SHIFT)
 #define BANK_CHUNK_ORDER	ilog2(BANK_CHUNK_PAGES)
@@ -178,7 +179,7 @@ static int bank_alloc_pages(struct nommu_bank *bank)
 
 		if (bank->capacity - i >= BANK_CHUNK_PAGES &&
 		    IS_ALIGNED(bank->region->vm_start + i * PAGE_SIZE, BANK_CHUNK)) {
-			struct page *page = alloc_pages(BANK_GFP, BANK_CHUNK_ORDER);
+			struct page *page = alloc_pages(BANK_PAGE_GFP, BANK_CHUNK_ORDER);
 
 			if (page) {
 				split_page(page, BANK_CHUNK_ORDER);
@@ -187,7 +188,7 @@ static int bank_alloc_pages(struct nommu_bank *bank)
 			}
 		}
 		if (!p)
-			p = (void *)__get_free_page(BANK_GFP);
+			p = (void *)__get_free_page(BANK_PAGE_GFP);
 		if (!p) {
 			bank_release_pages(bank);
 			return -ENOMEM;
