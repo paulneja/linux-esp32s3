@@ -8020,3 +8020,38 @@ struct page *alloc_pages_nolock_noprof(gfp_t gfp_flags, int nid, unsigned int or
 	return page;
 }
 EXPORT_SYMBOL_GPL(alloc_pages_nolock_noprof);
+
+#ifndef CONFIG_MMU
+/*
+ * The longest stretch of free pages that touch, whatever their pageblocks.
+ * A nommu map needs one piece, this tells a full board from a cut up one.
+ */
+unsigned long nommu_largest_free_run(void)
+{
+	unsigned long best = 0;
+	struct zone *zone;
+
+	for_each_populated_zone(zone) {
+		unsigned long pfn, end = zone_end_pfn(zone), run = 0, flags;
+
+		spin_lock_irqsave(&zone->lock, flags);
+		for (pfn = zone->zone_start_pfn; pfn < end;) {
+			struct page *page = pfn_to_page(pfn);
+
+			if (PageBuddy(page)) {
+				unsigned long n = 1UL << buddy_order(page);
+
+				run += n;
+				pfn += n;
+				best = max(best, run);
+			} else {
+				run = 0;
+				pfn++;
+			}
+		}
+		spin_unlock_irqrestore(&zone->lock, flags);
+	}
+	return best;
+}
+
+#endif

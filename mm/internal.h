@@ -694,6 +694,10 @@ struct alloc_context {
  * page cannot be allocated or merged in parallel. Alternatively, it must
  * handle invalid values gracefully, and use buddy_order_unsafe() below.
  */
+#ifndef CONFIG_MMU
+unsigned long nommu_largest_free_run(void);
+#endif
+
 static inline unsigned int buddy_order(struct page *page)
 {
 	/* PageBuddy() must be checked by the caller */

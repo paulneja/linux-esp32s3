@@ -928,6 +928,13 @@ static DEFINE_MUTEX(nommu_drop_lock);
 static unsigned long nommu_drop_count;
 module_param_named(drop_retries, nommu_drop_count, ulong, 0444);
 
+static int largest_run_get(char *buf, const struct kernel_param *kp)
+{
+	return sysfs_emit(buf, "%lu\n", nommu_largest_free_run() << (PAGE_SHIFT - 10));
+}
+static const struct kernel_param_ops largest_run_ops = { .get = largest_run_get };
+module_param_cb(largest_run_kb, &largest_run_ops, NULL, 0444);
+
 static void *nommu_alloc_user(size_t size)
 {
 	void *base;
@@ -1041,8 +1048,9 @@ error_free:
 	return ret;
 
 enomem:
-	pr_err("Allocation of length %lu from process %d (%s) failed\n",
-	       len, current->pid, current->comm);
+	pr_err("Allocation of length %lu from process %d (%s) failed, largest free run %lu KB\n",
+	       len, current->pid, current->comm,
+	       nommu_largest_free_run() << (PAGE_SHIFT - 10));
 	show_mem();
 	return -ENOMEM;
 }
