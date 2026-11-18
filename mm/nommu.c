@@ -917,6 +917,36 @@ static int do_mmap_shared_file(struct vm_area_struct *vma)
 }
 
 /*
+ * User memory is never moved, the flag only keeps it in pageblocks away from
+ * the slab so what a process frees at exit joins up again. When a piece that
+ * big is not there the clean cache and the slab go as w drop_caches and the
+ * allocation is tried once more.
+ */
+static DEFINE_MUTEX(nommu_drop_lock);
+static unsigned long nommu_drop_count;
+module_param_named(drop_retries, nommu_drop_count, ulong, 0444);
+
+static void *nommu_alloc_user(size_t size)
+{
+	void *base;
+
+	base = alloc_pages_exact(size, GFP_KERNEL | __GFP_MOVABLE |
+				 __GFP_NORETRY | __GFP_NOWARN);
+	if (base)
+		return base;
+	mutex_lock(&nommu_drop_lock);
+	base = alloc_pages_exact(size, GFP_KERNEL | __GFP_MOVABLE |
+				 __GFP_NORETRY | __GFP_NOWARN);
+	if (!base) {
+		nommu_drop_count++;
+		drop_pagecache_and_slab();
+		base = alloc_pages_exact(size, GFP_KERNEL | __GFP_MOVABLE);
+	}
+	mutex_unlock(&nommu_drop_lock);
+	return base;
+}
+
+/*
  * set up a private mapping or an anonymous shared mapping
  */
 static int do_mmap_private(struct vm_area_struct *vma,
@@ -964,9 +994,7 @@ static int do_mmap_private(struct vm_area_struct *vma,
 	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
 		total = point;
 
-	/* never moved, the flag keeps user memory in pageblocks away from the
-	 * slab so what a process frees at exit joins up again */
-	base = alloc_pages_exact(total << PAGE_SHIFT, GFP_KERNEL | __GFP_MOVABLE);
+	base = nommu_alloc_user(total << PAGE_SHIFT);
 	if (!base)
 		goto enomem;
 

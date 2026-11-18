@@ -48,6 +48,13 @@ static void drop_pagecache_sb(struct super_block *sb, void *unused)
 	iput(toput_inode);
 }
 
+void drop_pagecache_and_slab(void)
+{
+	lru_add_drain_all();
+	iterate_supers(drop_pagecache_sb, NULL);
+	drop_slab();
+}
+
 static int drop_caches_sysctl_handler(const struct ctl_table *table, int write,
 		void *buffer, size_t *length, loff_t *ppos)
 {
