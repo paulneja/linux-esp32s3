@@ -648,6 +648,17 @@ static inline void *detach_page_private(struct page *page)
 	return folio_detach_private(page_folio(page));
 }
 
+/*
+ * Without an MMU the page cache stays out of ZONE_MOVABLE: its single pages
+ * live long n would cut up the zone user maps need in one piece. It is
+ * still movable n dropped when memory runs short.
+ */
+#ifdef CONFIG_MMU
+#define filemap_gfp(gfp)	(gfp)
+#else
+#define filemap_gfp(gfp)	((gfp) & ~__GFP_HIGHMEM)
+#endif
+
 #ifdef CONFIG_NUMA
 struct folio *filemap_alloc_folio_noprof(gfp_t gfp, unsigned int order,
 		struct mempolicy *policy);
@@ -655,7 +666,7 @@ struct folio *filemap_alloc_folio_noprof(gfp_t gfp, unsigned int order,
 static inline struct folio *filemap_alloc_folio_noprof(gfp_t gfp, unsigned int order,
 		struct mempolicy *policy)
 {
-	return folio_alloc_noprof(gfp, order);
+	return folio_alloc_noprof(filemap_gfp(gfp), order);
 }
 #endif
 

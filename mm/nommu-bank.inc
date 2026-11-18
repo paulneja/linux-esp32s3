@@ -187,8 +187,9 @@ static int bank_alloc_pages(struct nommu_bank *bank)
 				n = BANK_CHUNK_PAGES;
 			}
 		}
+		/* single pages stay out of ZONE_MOVABLE, they would cut it up */
 		if (!p)
-			p = nommu_pages_exact(PAGE_SIZE, BANK_PAGE_GFP);
+			p = nommu_pages_exact(PAGE_SIZE, BANK_PAGE_GFP & ~__GFP_HIGHMEM);
 		if (!p) {
 			bank_release_pages(bank);
 			return -ENOMEM;
