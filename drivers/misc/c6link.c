@@ -57,6 +57,7 @@ struct c6link {
 	bool reboot;
 	bool dead;
 	bool open;
+	int errors;
 	u32 resets;
 	u32 rx_bytes;
 	u32 tx_bytes;
@@ -106,6 +107,39 @@ static int c6l_setup(struct c6link *c6)
 	return err;
 }
 
+static void c6l_drop_tx(struct c6link *c6)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&c6->lock, flags);
+	c6->tx_len = 0;
+	spin_unlock_irqrestore(&c6->lock, flags);
+	wake_up_interruptible(&c6->wwait);
+}
+
+/*
+ * The counters as the C6 has them now, for a C6 that kept running while
+ * the S3 rebooted or lost count: what it queued before is dropped, and its
+ * receive buffers are taken as all loaded, as they are when it is idle.
+ */
+static void c6l_sync(struct c6link *c6)
+{
+	u32 t, pkt;
+	int err, err2;
+
+	c6l_read_shared(c6);
+	t = sdio_readl(c6->func, C6L_TOKEN_RDATA, &err);
+	pkt = sdio_readl(c6->func, C6L_PKT_LEN, &err2);
+	if (err || err2)
+		return;
+	c6->token = (t >> 16) & C6L_TOKEN_MASK;
+	c6->sent = (c6->token - (c6->nbuf ? c6->nbuf : 1)) & C6L_TOKEN_MASK;
+	c6->got = pkt & C6L_LEN_MASK;
+	c6->resets++;
+	c6l_drop_tx(c6);
+}
+
+/* a C6 that just booted: its counters start at 0 */
 static void c6l_reset(struct c6link *c6)
 {
 	unsigned long flags;
@@ -147,15 +181,15 @@ static bool c6l_pull(struct c6link *c6)
 	int err;
 
 	pkt = sdio_readl(c6->func, C6L_PKT_LEN, &err);
-	if (err)
+	if (err) {
+		c6->errors++;
 		return false;
+	}
 	avail = c6l_rx_avail(pkt & C6L_LEN_MASK, c6->got);
 	if (avail > C6L_RX_SANE) {
-		dev_warn(&c6->func->dev, "packet counter jumped, the C6 rebooted\n");
-		c6l_reset(c6);
-		avail = c6l_rx_avail(pkt & C6L_LEN_MASK, 0);
-		if (avail > C6L_RX_SANE)
-			return false;
+		dev_warn(&c6->func->dev, "packet counter off by %u, taking the C6's counters\n", avail);
+		c6l_sync(c6);
+		return false;
 	}
 	spin_lock_irqsave(&c6->lock, flags);
 	room = C6L_RING - c6->rx_len;
@@ -167,8 +201,10 @@ static bool c6l_pull(struct c6link *c6)
 	err = c6l_xfer(c6, false, c6->xbuf, n);
 	if (err) {
 		dev_err(&c6->func->dev, "read of %u bytes failed: %d\n", n, err);
+		c6->errors++;
 		return false;
 	}
+	c6->errors = 0;
 	c6->got = (c6->got + n) & C6L_LEN_MASK;
 	spin_lock_irqsave(&c6->lock, flags);
 	at = (c6->rx_head + c6->rx_len) % C6L_RING;
@@ -214,8 +250,10 @@ static bool c6l_push(struct c6link *c6)
 	err = c6l_xfer(c6, true, c6->xbuf, n);
 	if (err) {
 		dev_err(&c6->func->dev, "write of %u bytes failed: %d\n", n, err);
+		c6->errors++;
 		return true;
 	}
+	c6->errors = 0;
 	c6->sent = (c6->sent + bufs) & C6L_TOKEN_MASK;
 	spin_lock_irqsave(&c6->lock, flags);
 	memmove(c6->tx, c6->tx + n, c6->tx_len - n);
@@ -244,6 +282,28 @@ static void c6l_work(struct work_struct *w)
 	more = c6l_pull(c6);
 	waiting = c6l_push(c6);
 	sdio_release_host(c6->func);
+	/*
+	 * a C6 that rebooted on its own (an update, a crash) forgets the SDIO
+	 * session: the card is set up again, which probes this driver anew
+	 */
+	if (c6->errors >= 5) {
+		int err;
+
+		dev_warn(&c6->func->dev, "the C6 stopped answering, setting the card up again\n");
+		c6->errors = 0;
+		sdio_claim_host(c6->func);
+		err = mmc_hw_reset(c6->func->card);
+		if (!err)
+			err = c6l_setup(c6);
+		if (!err)
+			c6l_sync(c6);
+		sdio_release_host(c6->func);
+		if (err) {
+			c6->errors = 4;
+			queue_delayed_work(c6->wq, &c6->work, HZ);
+			return;
+		}
+	}
 
 	if (more) {
 		unsigned long flags;
@@ -487,6 +547,8 @@ static int c6l_probe(struct sdio_func *func, const struct sdio_device_id *id)
 	if (!err)
 		err = c6l_read_shared(c6);
 	if (!err)
+		c6l_sync(c6);
+	if (!err)
 		err = sdio_claim_irq(func, c6l_irq);
 	sdio_release_host(func);
 	if (err) {
@@ -523,12 +585,14 @@ static void c6l_remove(struct sdio_func *func)
 {
 	struct c6link *c6 = sdio_get_drvdata(func);
 
+	sdio_claim_host(func);
+	sdio_release_irq(func);
+	sdio_release_host(func);
 	c6->dead = true;
 	misc_deregister(&c6->misc);
 	cancel_delayed_work_sync(&c6->work);
 	destroy_workqueue(c6->wq);
 	sdio_claim_host(func);
-	sdio_release_irq(func);
 	sdio_disable_func(func);
 	sdio_release_host(func);
 	wake_up_interruptible(&c6->rwait);
