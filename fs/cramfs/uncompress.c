@@ -21,6 +21,7 @@
 #include <linux/kernel.h>
 #include <linux/errno.h>
 #include <linux/vmalloc.h>
+#include <linux/gfp.h>
 #include <linux/zlib.h>
 #include "internal.h"
 
@@ -59,7 +60,12 @@ err:
 int cramfs_uncompress_init(void)
 {
 	if (!initialized++) {
+#ifdef CONFIG_MMU
 		stream.workspace = vmalloc(zlib_inflate_workspacesize());
+#else
+		/* vmalloc is kmalloc here, 42 KB would take a 64 KB block */
+		stream.workspace = alloc_pages_exact(zlib_inflate_workspacesize(), GFP_KERNEL);
+#endif
 		if (!stream.workspace) {
 			initialized = 0;
 			return -ENOMEM;
@@ -75,6 +81,10 @@ void cramfs_uncompress_exit(void)
 {
 	if (!--initialized) {
 		zlib_inflateEnd(&stream);
+#ifdef CONFIG_MMU
 		vfree(stream.workspace);
+#else
+		free_pages_exact(stream.workspace, zlib_inflate_workspacesize());
+#endif
 	}
 }

@@ -56,7 +56,12 @@ static int __init alloc_workspaces(void)
 	jffs2_dbg(1, "Allocated %d bytes for deflate workspace\n",
 		  zlib_deflate_workspacesize(MAX_WBITS, MAX_MEM_LEVEL));
 #endif
+#ifdef CONFIG_MMU
 	inf_strm.workspace = vmalloc(zlib_inflate_workspacesize());
+#else
+	/* vmalloc is kmalloc here, 42 KB would take a 64 KB block */
+	inf_strm.workspace = alloc_pages_exact(zlib_inflate_workspacesize(), GFP_KERNEL);
+#endif
 	if (!inf_strm.workspace) {
 #ifndef CONFIG_JFFS2_CMODE_NONE
 		vfree(def_strm.workspace);
@@ -73,7 +78,11 @@ static void free_workspaces(void)
 #ifndef CONFIG_JFFS2_CMODE_NONE
 	vfree(def_strm.workspace);
 #endif
+#ifdef CONFIG_MMU
 	vfree(inf_strm.workspace);
+#else
+	free_pages_exact(inf_strm.workspace, zlib_inflate_workspacesize());
+#endif
 }
 #else
 #define alloc_workspaces() (0)
