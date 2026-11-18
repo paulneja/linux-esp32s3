@@ -1116,6 +1116,17 @@ config ARCH_FORCE_MAX_ORDER
 # the default page block order is MAX_PAGE_ORDER (10) as per
 # include/linux/mmzone.h.
 #
+config NOMMU_MOVABLECORE_KB
+	int "Memory kept for user maps (ZONE_MOVABLE) by default, in KB"
+	depends on !MMU
+	default 0
+	help
+	  Without an MMU every user map is one physical piece n a slab page
+	  in the middle of free memory cuts what is there in two. With this
+	  the top of memory becomes ZONE_MOVABLE, where only user maps n the
+	  page cache go, as with movablecore= on the command line, which
+	  still wins. 0 leaves all memory in one zone.
+
 config PAGE_BLOCK_MAX_ORDER
 	int "Page Block Order Upper Limit"
 	range 1 10 if ARCH_FORCE_MAX_ORDER = 0

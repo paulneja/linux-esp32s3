@@ -250,7 +250,12 @@ static unsigned long zone_movable_pfn[MAX_NUMNODES] __initdata;
 
 static unsigned long required_kernelcore __initdata;
 static unsigned long required_kernelcore_percent __initdata;
+#ifdef CONFIG_NOMMU_MOVABLECORE_KB
+static unsigned long required_movablecore __initdata =
+	CONFIG_NOMMU_MOVABLECORE_KB >> (PAGE_SHIFT - 10);
+#else
 static unsigned long required_movablecore __initdata;
+#endif
 static unsigned long required_movablecore_percent __initdata;
 
 static unsigned long nr_kernel_pages __initdata;
