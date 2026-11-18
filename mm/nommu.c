@@ -941,20 +941,32 @@ static int largest_run_get(char *buf, const struct kernel_param *kp)
 static const struct kernel_param_ops largest_run_ops = { .get = largest_run_get };
 module_param_cb(largest_run_kb, &largest_run_ops, NULL, 0444);
 
-static void *nommu_alloc_user(size_t size)
+/* the failed allocation message comes w the whole show_mem dump only if asked */
+static bool nommu_show_mem;
+module_param_named(show_mem, nommu_show_mem, bool, 0644);
+
+/*
+ * try is a map the caller can do without, malloc growing its heap by more
+ * than it needs: one quick look, no drop n no message when it is not there.
+ * __GFP_HIGHMEM puts what is movable in ZONE_MOVABLE when movablecore= made
+ * one, there the slab never cuts it up.
+ */
+static void *nommu_alloc_user(size_t size, bool try)
 {
 	gfp_t gfp = GFP_KERNEL | __GFP_NOWARN;
 	void *base;
 
 	gfp |= size >> PAGE_SHIFT <= READ_ONCE(nommu_small_pages) ?
-		__GFP_RECLAIMABLE : __GFP_MOVABLE;
-	base = alloc_pages_exact(size, gfp | __GFP_NORETRY);
+		__GFP_RECLAIMABLE : __GFP_MOVABLE | __GFP_HIGHMEM;
+	base = nommu_pages_exact(size, gfp | __GFP_NORETRY);
 	if (base)
 		return base;
 	mutex_lock(&nommu_drop_lock);
-	base = alloc_pages_exact(size, gfp | __GFP_NORETRY);
+	base = nommu_pages_exact(size, gfp | __GFP_NORETRY);
 	if (!base && READ_ONCE(nommu_first_fit))
 		base = nommu_alloc_run(PAGE_ALIGN(size) >> PAGE_SHIFT, gfp);
+	if (try)
+		goto out;
 	/* one drop empties every cache, not again while the last is fresh */
 	if (!base && (!nommu_drop_count ||
 		      time_after(jiffies, nommu_last_drop + 5 * HZ))) {
@@ -963,9 +975,10 @@ static void *nommu_alloc_user(size_t size)
 		nommu_last_drop = jiffies;
 	}
 	if (!base)
-		base = alloc_pages_exact(size, gfp | __GFP_RETRY_MAYFAIL);
+		base = nommu_pages_exact(size, gfp | __GFP_RETRY_MAYFAIL);
 	if (!base && READ_ONCE(nommu_first_fit))
 		base = nommu_alloc_run(PAGE_ALIGN(size) >> PAGE_SHIFT, gfp);
+out:
 	mutex_unlock(&nommu_drop_lock);
 	return base;
 }
@@ -976,7 +989,8 @@ static void *nommu_alloc_user(size_t size)
 static int do_mmap_private(struct vm_area_struct *vma,
 			   struct vm_region *region,
 			   unsigned long len,
-			   unsigned long capabilities)
+			   unsigned long capabilities,
+			   bool try)
 {
 	unsigned long total, point;
 	void *base;
@@ -1018,7 +1032,7 @@ static int do_mmap_private(struct vm_area_struct *vma,
 	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
 		total = point;
 
-	base = nommu_alloc_user(total << PAGE_SHIFT);
+	base = nommu_alloc_user(total << PAGE_SHIFT, try);
 	if (!base)
 		goto enomem;
 
@@ -1062,10 +1076,13 @@ error_free:
 	return ret;
 
 enomem:
+	if (try)
+		return -ENOMEM;
 	pr_err("Allocation of length %lu from process %d (%s) failed, largest free run %lu KB\n",
 	       len, current->pid, current->comm,
 	       nommu_largest_free_run() << (PAGE_SHIFT - 10));
-	show_mem();
+	if (nommu_show_mem)
+		show_mem();
 	return -ENOMEM;
 }
 
@@ -1238,7 +1255,8 @@ unsigned long do_mmap(struct file *file,
 	if (file && vma->vm_flags & VM_SHARED)
 		ret = do_mmap_shared_file(vma);
 	else
-		ret = do_mmap_private(vma, region, len, capabilities);
+		ret = do_mmap_private(vma, region, len, capabilities,
+				      !file && (flags & MAP_NORESERVE));
 	if (ret < 0)
 		goto error_just_free;
 	add_nommu_region(region);

@@ -8054,6 +8054,17 @@ unsigned long nommu_largest_free_run(void)
 	return best;
 }
 
+/* alloc_pages_exact w __GFP_HIGHMEM kept, so movable maps reach ZONE_MOVABLE */
+void *nommu_pages_exact(size_t size, gfp_t gfp)
+{
+	unsigned int order = get_order(size);
+	struct page *page = alloc_pages_noprof(gfp & ~__GFP_COMP, order);
+
+	if (!page)
+		return NULL;
+	return make_alloc_exact((unsigned long)page_address(page), order, size);
+}
+
 /*
  * First fit for a nommu map: the lowest run of free pages in movable
  * pageblocks that holds nr of them. 17 pages then need 17 free in a row, not
@@ -8063,13 +8074,20 @@ unsigned long nommu_largest_free_run(void)
 void *nommu_alloc_run(unsigned long nr, gfp_t gfp)
 {
 	unsigned long pfn, end, start = 0, run = 0, flags;
+	int zi;
 	struct zone *zone;
 	struct page *page;
 
 	drain_all_pages(NULL);
-	for_each_populated_zone(zone) {
+	/* from ZONE_MOVABLE down, the slab's zone last */
+	for (zi = gfp_zone(gfp); zi >= 0; zi--) {
+		zone = &first_online_pgdat()->node_zones[zi];
+		if (!populated_zone(zone))
+			continue;
 		spin_lock_irqsave(&zone->lock, flags);
-		if (zone_page_state(zone, NR_FREE_PAGES) < min_wmark_pages(zone) + nr)
+		/* below ZONE_MOVABLE the reserve is what keeps the slab its zone */
+		if (zone_page_state(zone, NR_FREE_PAGES) < min_wmark_pages(zone) +
+		    zone->lowmem_reserve[gfp_zone(gfp)] + nr)
 			goto next;
 		run = 0;
 		end = zone_end_pfn(zone);
