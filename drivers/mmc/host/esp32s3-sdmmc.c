@@ -107,7 +107,8 @@
 #define DESC_BUF	4096
 
 /* the firmware leaves this in the last word of the SRAM it keeps out of its
- * heap. Without it the range may be core 0's heap and is not touched */
+ * heap, its heap figures in the three before. Without it the range may be
+ * core 0's heap and is not touched */
 #define SRAM_MAGIC	0x434d4453
 
 /* D1 is read through the GPIO matrix to see an SDIO interrupt still held */
@@ -759,8 +760,10 @@ static int esp_probe(struct platform_device *pdev)
 	h->pio = pio || of_property_read_bool(dev->of_node, "esp,pio") || !res;
 	if (!h->pio) {
 		size_t size = resource_size(res) - 16;
+		u32 __iomem *end = (u32 __iomem *)(unsigned long)(res->end + 1);
 
-		/* the buffer in 4 KB steps, the descriptors after it */
+		/* the buffer in 4 KB steps, the descriptors after it, the
+		 * firmware's last 16 bytes after them */
 		h->buf_size = size >= DESC_BUF + 512 ?
 			      rounddown(size - size / DESC_BUF * sizeof(struct esp_desc), DESC_BUF) :
 			      rounddown(size - sizeof(struct esp_desc), 512);
@@ -768,12 +771,14 @@ static int esp_probe(struct platform_device *pdev)
 			return dev_err_probe(dev, -EINVAL, "%pR is too small\n", res);
 		if (!devm_request_mem_region(dev, res->start, resource_size(res), dev_name(dev)))
 			return -EBUSY;
-		h->buf = (u8 *)(unsigned long)res->start;
-		h->desc = (struct esp_desc *)(h->buf + h->buf_size);
-		if (readl((void __iomem *)(unsigned long)(res->end - 3)) != SRAM_MAGIC) {
+		if (readl(end - 1) == SRAM_MAGIC) {
+			dev_info(dev, "core 0 heap at boot: %u free, %u in one piece, %u at its lowest\n",
+				 readl(end - 2), readl(end - 3), readl(end - 4));
+			h->buf = (u8 *)(unsigned long)res->start;
+			h->desc = (struct esp_desc *)(h->buf + h->buf_size);
+		} else {
 			dev_warn(dev, "the firmware does not keep %pR for us, FIFO by the CPU\n", res);
 			h->pio = true;
-			h->buf = NULL;
 		}
 	}
 	if (h->pio && !h->buf) {
@@ -818,16 +823,24 @@ static int esp_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	for_each_available_child_of_node_scoped(dev->of_node, np) {
-		ret = esp_add_slot(h, np);
-		if (ret == -EPROBE_DEFER) {
-			remove_slots(h);
-			return ret;
+	/* slot 0 first, so it is mmc0 whatever order an overlay left */
+	for (u32 id = 0; id < 3; id++) {
+		for_each_available_child_of_node_scoped(dev->of_node, np) {
+			u32 reg = 2;
+
+			of_property_read_u32(np, "reg", &reg);
+			if (min(reg, 2U) != id)
+				continue;
+			ret = esp_add_slot(h, np);
+			if (ret == -EPROBE_DEFER) {
+				remove_slots(h);
+				return ret;
+			}
+			if (ret)
+				dev_err(dev, "%pOF: %d\n", np, ret);
+			else
+				n++;
 		}
-		if (ret)
-			dev_err(dev, "%pOF: %d\n", np, ret);
-		else
-			n++;
 	}
 	platform_set_drvdata(pdev, h);
 	dev_info(dev, "%d slot%s, %s, %zu byte requests\n", n, n == 1 ? "" : "s",
