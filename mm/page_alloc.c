@@ -8054,4 +8054,71 @@ unsigned long nommu_largest_free_run(void)
 	return best;
 }
 
+/*
+ * First fit for a nommu map: the lowest run of free pages in movable
+ * pageblocks that holds nr of them. 17 pages then need 17 free in a row, not
+ * a free aligned block of 32. Whole buddies come off the lists, what is over
+ * goes back once the lock is gone.
+ */
+void *nommu_alloc_run(unsigned long nr, gfp_t gfp)
+{
+	unsigned long pfn, end, start = 0, run = 0, flags;
+	struct zone *zone;
+	struct page *page;
+
+	drain_all_pages(NULL);
+	for_each_populated_zone(zone) {
+		spin_lock_irqsave(&zone->lock, flags);
+		if (zone_page_state(zone, NR_FREE_PAGES) < min_wmark_pages(zone) + nr)
+			goto next;
+		run = 0;
+		end = zone_end_pfn(zone);
+		for (pfn = zone->zone_start_pfn; pfn < end;) {
+			page = pfn_to_page(pfn);
+			if (PageBuddy(page) &&
+			    get_pageblock_migratetype(page) == MIGRATE_MOVABLE) {
+				if (!run)
+					start = pfn;
+				run += 1UL << buddy_order(page);
+				pfn += 1UL << buddy_order(page);
+				if (run >= nr)
+					goto found;
+			} else {
+				run = 0;
+				pfn++;
+			}
+		}
+next:
+		spin_unlock_irqrestore(&zone->lock, flags);
+	}
+	return NULL;
+
+found:
+	for (pfn = start; pfn < start + nr;) {
+		unsigned int order;
+
+		page = pfn_to_page(pfn);
+		order = buddy_order(page);
+		del_page_from_free_list(page, zone, order, MIGRATE_MOVABLE);
+		pfn += 1UL << order;
+	}
+	end = pfn;
+	spin_unlock_irqrestore(&zone->lock, flags);
+
+	for (pfn = start; pfn < end;) {
+		unsigned int order = 0;
+
+		page = pfn_to_page(pfn);
+		while (order < MAX_PAGE_ORDER && pfn + (2UL << order) <= end &&
+		       !(pfn & ((2UL << order) - 1)))
+			order++;
+		prep_new_page(page, order, gfp & ~__GFP_COMP, 0);
+		set_page_refcounted(page);
+		split_page(page, order);
+		pfn += 1UL << order;
+	}
+	for (pfn = start + nr; pfn < end; pfn++)
+		__free_page(pfn_to_page(pfn));
+	return page_address(pfn_to_page(start));
+}
 #endif

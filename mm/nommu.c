@@ -927,6 +927,9 @@ static int do_mmap_shared_file(struct vm_area_struct *vma)
 static DEFINE_MUTEX(nommu_drop_lock);
 static unsigned long nommu_drop_count;
 module_param_named(drop_retries, nommu_drop_count, ulong, 0444);
+/* when no aligned block is free, look for a run of free pages that is enough */
+static bool nommu_first_fit = true;
+module_param_named(first_fit, nommu_first_fit, bool, 0644);
 
 static int largest_run_get(char *buf, const struct kernel_param *kp)
 {
@@ -946,11 +949,17 @@ static void *nommu_alloc_user(size_t size)
 	mutex_lock(&nommu_drop_lock);
 	base = alloc_pages_exact(size, GFP_KERNEL | __GFP_MOVABLE |
 				 __GFP_NORETRY | __GFP_NOWARN);
+	if (!base && READ_ONCE(nommu_first_fit))
+		base = nommu_alloc_run(PAGE_ALIGN(size) >> PAGE_SHIFT,
+				       GFP_KERNEL | __GFP_MOVABLE);
 	if (!base) {
 		nommu_drop_count++;
 		drop_pagecache_and_slab();
 		base = alloc_pages_exact(size, GFP_KERNEL | __GFP_MOVABLE |
 					 __GFP_RETRY_MAYFAIL | __GFP_NOWARN);
+		if (!base && READ_ONCE(nommu_first_fit))
+			base = nommu_alloc_run(PAGE_ALIGN(size) >> PAGE_SHIFT,
+					       GFP_KERNEL | __GFP_MOVABLE);
 	}
 	mutex_unlock(&nommu_drop_lock);
 	return base;
