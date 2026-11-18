@@ -925,8 +925,11 @@ static int do_mmap_shared_file(struct vm_area_struct *vma)
  * few pages that frees are not the piece the caller wanted.
  */
 static DEFINE_MUTEX(nommu_drop_lock);
-static unsigned long nommu_drop_count;
+static unsigned long nommu_drop_count, nommu_last_drop;
 module_param_named(drop_retries, nommu_drop_count, ulong, 0444);
+/* maps of at most this many pages come reclaimable, apart from the big ones */
+static unsigned int nommu_small_pages;
+module_param_named(small_pages, nommu_small_pages, uint, 0644);
 /* when no aligned block is free, look for a run of free pages that is enough */
 static bool nommu_first_fit = true;
 module_param_named(first_fit, nommu_first_fit, bool, 0644);
@@ -940,27 +943,29 @@ module_param_cb(largest_run_kb, &largest_run_ops, NULL, 0444);
 
 static void *nommu_alloc_user(size_t size)
 {
+	gfp_t gfp = GFP_KERNEL | __GFP_NOWARN;
 	void *base;
 
-	base = alloc_pages_exact(size, GFP_KERNEL | __GFP_MOVABLE |
-				 __GFP_NORETRY | __GFP_NOWARN);
+	gfp |= size >> PAGE_SHIFT <= READ_ONCE(nommu_small_pages) ?
+		__GFP_RECLAIMABLE : __GFP_MOVABLE;
+	base = alloc_pages_exact(size, gfp | __GFP_NORETRY);
 	if (base)
 		return base;
 	mutex_lock(&nommu_drop_lock);
-	base = alloc_pages_exact(size, GFP_KERNEL | __GFP_MOVABLE |
-				 __GFP_NORETRY | __GFP_NOWARN);
+	base = alloc_pages_exact(size, gfp | __GFP_NORETRY);
 	if (!base && READ_ONCE(nommu_first_fit))
-		base = nommu_alloc_run(PAGE_ALIGN(size) >> PAGE_SHIFT,
-				       GFP_KERNEL | __GFP_MOVABLE);
-	if (!base) {
+		base = nommu_alloc_run(PAGE_ALIGN(size) >> PAGE_SHIFT, gfp);
+	/* one drop empties every cache, not again while the last is fresh */
+	if (!base && (!nommu_drop_count ||
+		      time_after(jiffies, nommu_last_drop + 5 * HZ))) {
 		nommu_drop_count++;
 		drop_pagecache_and_slab();
-		base = alloc_pages_exact(size, GFP_KERNEL | __GFP_MOVABLE |
-					 __GFP_RETRY_MAYFAIL | __GFP_NOWARN);
-		if (!base && READ_ONCE(nommu_first_fit))
-			base = nommu_alloc_run(PAGE_ALIGN(size) >> PAGE_SHIFT,
-					       GFP_KERNEL | __GFP_MOVABLE);
+		nommu_last_drop = jiffies;
 	}
+	if (!base)
+		base = alloc_pages_exact(size, gfp | __GFP_RETRY_MAYFAIL);
+	if (!base && READ_ONCE(nommu_first_fit))
+		base = nommu_alloc_run(PAGE_ALIGN(size) >> PAGE_SHIFT, gfp);
 	mutex_unlock(&nommu_drop_lock);
 	return base;
 }
