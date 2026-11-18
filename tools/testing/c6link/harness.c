@@ -156,6 +156,18 @@ int main(int argc, char **argv)
 	assert(c6l_shared_addr(23) == 0x83 && c6l_shared_addr(28) == 0x9C);
 	for (u32 i = 0; i < sizeof(txdata); i++)
 		txdata[i] = rnd(256);
+	/*
+	 * attach: a host comes to a slave another host already used, idle with
+	 * every buffer loaded, and takes its counters as c6l_sync does
+	 */
+	if (argc > 3) {
+		s.token = 3000;
+		s.loaded = NBUF;
+		s.pkt_len = 0xFFF00;
+		token = s.token;
+		sent = (s.token - NBUF) & C6L_TOKEN_MASK;
+		got = s.pkt_len;
+	}
 	while (tx_done < goal || s.out_len < goal || rx_total < s.out_len) {
 		if (rnd(3) == 0)
 			slave_load();

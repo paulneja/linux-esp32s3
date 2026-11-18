@@ -9,6 +9,7 @@ run: harness
 	./harness
 	./harness 4000000 7
 	./harness 100000 99
+	./harness 2000000 5 attach
 
 clean:
 	rm -f harness
