@@ -14,6 +14,7 @@
 #include <linux/workqueue.h>
 #include <linux/uaccess.h>
 #include <linux/kref.h>
+#include <linux/mutex.h>
 #include <linux/mmc/host.h>
 #include <linux/mmc/card.h>
 #include <linux/mmc/sdio.h>
@@ -25,6 +26,11 @@
 #define C6L_RING	16384
 #define C6L_TX_MAX	8192
 #define C6L_XBUF	(C6L_TX_MAX + 4)
+/*
+ * read and write move this much per call, through buffers kept from probe:
+ * two pages in one piece are often not there w no mmu
+ */
+#define C6L_IO		2048
 
 static unsigned int poll_ms;
 module_param(poll_ms, uint, 0644);
@@ -46,6 +52,10 @@ struct c6link {
 	u8 *tx;
 	u32 tx_len;
 	u8 *xbuf;
+	u8 *rbuf;
+	u8 *wbuf;
+	struct mutex rlock;
+	struct mutex wlock;
 
 	u32 sent;
 	u32 got;
@@ -70,6 +80,8 @@ static void c6l_free(struct kref *ref)
 	kfree(c6->rx);
 	kfree(c6->tx);
 	kfree(c6->xbuf);
+	kfree(c6->rbuf);
+	kfree(c6->wbuf);
 	kfree(c6);
 }
 
@@ -383,40 +395,37 @@ static ssize_t c6l_read(struct file *f, char __user *buf, size_t count, loff_t *
 	struct c6link *c6 = file_c6(f);
 	unsigned long flags;
 	u32 n, first, head;
-	u8 *tmp;
 	int ret;
 
 	if (!count)
 		return 0;
+	if (mutex_lock_interruptible(&c6->rlock))
+		return -ERESTARTSYS;
 	for (;;) {
 		spin_lock_irqsave(&c6->lock, flags);
 		n = c6->rx_len;
 		spin_unlock_irqrestore(&c6->lock, flags);
 		if (n)
 			break;
-		if (c6->dead)
-			return -ENODEV;
-		if (f->f_flags & O_NONBLOCK)
-			return -EAGAIN;
-		ret = wait_event_interruptible(c6->rwait, c6->rx_len || c6->dead);
-		if (ret)
+		ret = c6->dead ? -ENODEV : f->f_flags & O_NONBLOCK ? -EAGAIN :
+		      wait_event_interruptible(c6->rwait, c6->rx_len || c6->dead);
+		if (ret) {
+			mutex_unlock(&c6->rlock);
 			return ret;
+		}
 	}
 	n = min_t(size_t, n, count);
-	n = min_t(u32, n, PAGE_SIZE * 2);
-	tmp = kmalloc(n, GFP_KERNEL);
-	if (!tmp)
-		return -ENOMEM;
+	n = min_t(u32, n, C6L_IO);
 	spin_lock_irqsave(&c6->lock, flags);
 	head = c6->rx_head;
 	first = min(n, C6L_RING - head);
-	memcpy(tmp, c6->rx + head, first);
-	memcpy(tmp + first, c6->rx, n - first);
+	memcpy(c6->rbuf, c6->rx + head, first);
+	memcpy(c6->rbuf + first, c6->rx, n - first);
 	c6->rx_head = (head + n) % C6L_RING;
 	c6->rx_len -= n;
 	spin_unlock_irqrestore(&c6->lock, flags);
-	ret = copy_to_user(buf, tmp, n) ? -EFAULT : n;
-	kfree(tmp);
+	ret = copy_to_user(buf, c6->rbuf, n) ? -EFAULT : n;
+	mutex_unlock(&c6->rlock);
 	/* room again for what the C6 may still hold */
 	mod_delayed_work(c6->wq, &c6->work, 0);
 	return ret;
@@ -427,35 +436,37 @@ static ssize_t c6l_write(struct file *f, const char __user *buf, size_t count, l
 	struct c6link *c6 = file_c6(f);
 	unsigned long flags;
 	u32 room, n;
-	u8 *tmp;
 	int ret;
 
 	if (!count)
 		return 0;
+	if (mutex_lock_interruptible(&c6->wlock))
+		return -ERESTARTSYS;
 	for (;;) {
-		if (c6->dead)
-			return -ENODEV;
 		spin_lock_irqsave(&c6->lock, flags);
 		room = C6L_TX_MAX - c6->tx_len;
 		spin_unlock_irqrestore(&c6->lock, flags);
-		if (room)
+		if (room && !c6->dead)
 			break;
-		if (f->f_flags & O_NONBLOCK)
-			return -EAGAIN;
-		ret = wait_event_interruptible(c6->wwait, c6->tx_len < C6L_TX_MAX || c6->dead);
-		if (ret)
+		ret = c6->dead ? -ENODEV : f->f_flags & O_NONBLOCK ? -EAGAIN :
+		      wait_event_interruptible(c6->wwait, c6->tx_len < C6L_TX_MAX || c6->dead);
+		if (ret) {
+			mutex_unlock(&c6->wlock);
 			return ret;
+		}
 	}
 	n = min_t(size_t, count, room);
-	tmp = memdup_user(buf, n);
-	if (IS_ERR(tmp))
-		return PTR_ERR(tmp);
+	n = min_t(u32, n, C6L_IO);
+	if (copy_from_user(c6->wbuf, buf, n)) {
+		mutex_unlock(&c6->wlock);
+		return -EFAULT;
+	}
+	/* only this writer adds to tx, the worker only takes: the room stays */
 	spin_lock_irqsave(&c6->lock, flags);
-	n = min(n, C6L_TX_MAX - c6->tx_len);
-	memcpy(c6->tx + c6->tx_len, tmp, n);
+	memcpy(c6->tx + c6->tx_len, c6->wbuf, n);
 	c6->tx_len += n;
 	spin_unlock_irqrestore(&c6->lock, flags);
-	kfree(tmp);
+	mutex_unlock(&c6->wlock);
 	mod_delayed_work(c6->wq, &c6->work, 0);
 	return n;
 }
@@ -534,8 +545,12 @@ static int c6l_probe(struct sdio_func *func, const struct sdio_device_id *id)
 	c6->rx = kmalloc(C6L_RING, GFP_KERNEL);
 	c6->tx = kmalloc(C6L_TX_MAX, GFP_KERNEL);
 	c6->xbuf = kmalloc(C6L_XBUF, GFP_KERNEL);
+	c6->rbuf = kmalloc(C6L_IO, GFP_KERNEL);
+	c6->wbuf = kmalloc(C6L_IO, GFP_KERNEL);
+	mutex_init(&c6->rlock);
+	mutex_init(&c6->wlock);
 	err = -ENOMEM;
-	if (!c6->rx || !c6->tx || !c6->xbuf)
+	if (!c6->rx || !c6->tx || !c6->xbuf || !c6->rbuf || !c6->wbuf)
 		goto free;
 	c6->wq = alloc_ordered_workqueue("c6link", 0);
 	if (!c6->wq)
