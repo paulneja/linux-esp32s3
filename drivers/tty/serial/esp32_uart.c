@@ -381,7 +381,8 @@ static int esp32_uart_startup(struct uart_port *port)
 	if (port_variant(port)->has_clkconf)
 		esp32_uart_write(port, ESP32S3_UART_CLK_CONF_REG,
 				 ESP32S3_UART_CLK_CONF_DEFAULT);
-	if (port_variant(port)->has_rx_tout) {
+	/* the console keeps a byte per interrupt, what QEMU's UART and early boot know */
+	if (port_variant(port)->has_rx_tout && !uart_console(port)) {
 		u32 mem = esp32_uart_read(port, ESP32S3_UART_MEM_CONF_REG);
 
 		mem &= ~ESP32S3_UART_RX_TOUT_THRHD;
