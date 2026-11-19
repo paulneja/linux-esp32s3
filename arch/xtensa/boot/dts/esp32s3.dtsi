@@ -271,6 +271,8 @@
 			interrupts = <30 17 0>; /* SDIO host, external IRQ17, CPU0 */
 			clocks = <&sdmmc_clk>;
 			resets = <&reset 39>;
+			/* data in sampled 90 degrees late, the GPIO matrix delays it */
+			esp,din-phase = <1>;
 			status = "disabled";
 		};
 

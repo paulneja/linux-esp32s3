@@ -133,6 +133,7 @@ struct esp_host {
 	size_t buf_size;
 	bool pio;
 	unsigned int fifo_depth;
+	u32 din_phase;
 	spinlock_t lock;
 	struct mutex mutex;
 	wait_queue_head_t wq;
@@ -165,6 +166,8 @@ struct esp_slot {
 	unsigned int id;
 	bool init;
 	bool sdio_irq;
+	struct pinctrl *pins;
+	struct pinctrl_state *pins_on, *pins_off;
 	int d1;
 	struct mmc_request *pending;
 };
@@ -185,9 +188,9 @@ static bool auto_stop;
 module_param(auto_stop, bool, 0644);
 MODULE_PARM_DESC(auto_stop, "the controller sends CMD12 itself after a multi-block transfer, as the IDF does");
 
-static unsigned int din_phase;
-module_param(din_phase, uint, 0644);
-MODULE_PARM_DESC(din_phase, "where data in is sampled: 0, 1 (90), 4 (180) or 6 (270 degrees), from the next clock change");
+static int din_phase = -1;
+module_param(din_phase, int, 0644);
+MODULE_PARM_DESC(din_phase, "where data in is sampled: 0, 1 (90), 4 (180) or 6 (270 degrees), from the next clock change, -1 takes esp,din-phase from the device tree");
 
 static inline u32 rd(struct esp_host *h, u32 r)
 {
@@ -269,6 +272,10 @@ static void abort_card(struct esp_host *h)
 			dev_warn(h->dev, "slot %u: DAT0 still low after CMD12, status %08x\n",
 				 h->cur->id, v);
 	}
+	if (v & STATUS_BUSY)
+		dev_warn_ratelimited(h->dev, "slot %u: the card holds DAT0 low, only a power cycle brings it back%s\n",
+				     h->cur->id, IS_ERR(h->cur->mmc->supply.vmmc) ?
+				     ", give the slot a vmmc-supply" : "");
 	wr(h, RINTSTS, mask);
 	spin_lock_irqsave(&h->lock, flags);
 	rmw(h, INTMASK, 0, mask);
@@ -712,14 +719,14 @@ static void esp_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 
 	switch (ios->power_mode) {
 	case MMC_POWER_UP:
+		if (s->pins_off)
+			pinctrl_select_state(s->pins, s->pins_on);
 		if (!IS_ERR(mmc->supply.vmmc))
 			mmc_regulator_set_ocr(mmc, mmc->supply.vmmc, ios->vdd);
 		rmw(h, PWREN, 0, bit);
 		s->init = true;
 		break;
 	case MMC_POWER_OFF:
-		if (!IS_ERR(mmc->supply.vmmc))
-			mmc_regulator_set_ocr(mmc, mmc->supply.vmmc, 0);
 		rmw(h, PWREN, bit, 0);
 		break;
 	default:
@@ -732,7 +739,7 @@ static void esp_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 
 	rmw(h, CLKENA, bit | bit << 16, 0);
 	update_clock(h, s->id);
-	wr(h, CLOCK, CLOCK_40MHZ | (din_phase & 7) << 3);
+	wr(h, CLOCK, CLOCK_40MHZ | ((din_phase >= 0 ? din_phase : h->din_phase) & 7) << 3);
 	if (ios->clock && ios->power_mode != MMC_POWER_OFF) {
 		if (ios->clock < HOST_HZ)
 			div = min_t(u32, DIV_ROUND_UP(HOST_HZ, 2 * ios->clock), 255);
@@ -745,6 +752,15 @@ static void esp_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 		mmc->actual_clock = div ? HOST_HZ / (2 * div) : HOST_HZ;
 	} else {
 		mmc->actual_clock = 0;
+	}
+
+	/* the clock is stopped, then the power and the pull-ups go: through
+	 * them the pins would keep a switched off card half powered */
+	if (ios->power_mode == MMC_POWER_OFF) {
+		if (!IS_ERR(mmc->supply.vmmc))
+			mmc_regulator_set_ocr(mmc, mmc->supply.vmmc, 0);
+		if (s->pins_off)
+			pinctrl_select_state(s->pins, s->pins_off);
 	}
 
 	mutex_unlock(&h->mutex);
@@ -807,6 +823,8 @@ static int esp_add_slot(struct esp_host *h, struct device_node *np)
 {
 	struct platform_device *pdev;
 	struct mmc_host *mmc;
+	struct pinctrl_state *on, *off = ERR_PTR(-ENODEV);
+	struct pinctrl *pins;
 	struct esp_slot *s;
 	u32 id, v;
 	int ret;
@@ -816,10 +834,20 @@ static int esp_add_slot(struct esp_host *h, struct device_node *np)
 	pdev = of_platform_device_create(np, NULL, h->dev);
 	if (!pdev)
 		return -ENOMEM;
-	/* nothing binds the slot device, so its pins are set here */
-	ret = PTR_ERR_OR_ZERO(devm_pinctrl_get_select_default(&pdev->dev));
-	if (ret)
+	/* nothing binds the slot device, so its pins are set here. An "off"
+	 * state, pins w no pull-ups, is used while the card has no power */
+	pins = devm_pinctrl_get(&pdev->dev);
+	ret = PTR_ERR_OR_ZERO(pins);
+	if (ret && ret != -ENODEV)
 		goto err_dev;
+	on = ret ? ERR_PTR(ret) : pinctrl_lookup_state(pins, PINCTRL_STATE_DEFAULT);
+	if (!IS_ERR(on)) {
+		off = pinctrl_lookup_state(pins, "off");
+		ret = pinctrl_select_state(pins, on);
+		if (ret)
+			goto err_dev;
+	}
+	ret = 0;
 	mmc = mmc_alloc_host(sizeof(*s), &pdev->dev);
 	if (!mmc) {
 		ret = -ENOMEM;
@@ -830,6 +858,11 @@ static int esp_add_slot(struct esp_host *h, struct device_node *np)
 	s->mmc = mmc;
 	s->pdev = pdev;
 	s->id = id;
+	if (!IS_ERR(on) && !IS_ERR(off)) {
+		s->pins = pins;
+		s->pins_on = on;
+		s->pins_off = off;
+	}
 	v = readl((void __iomem *)GPIO_IN_SEL(id ? 214 : 181));
 	s->d1 = v & BIT(7) && (v & 0x3f) < 49 ? (v & 0x3f) : -1;
 
@@ -950,6 +983,7 @@ static int esp_probe(struct platform_device *pdev)
 	wr(h, TMOUT, ~0);
 	/* no busy clear interrupt, bit 13 stays a start bit error */
 	wr(h, CARDTHRCTL, 0);
+	of_property_read_u32(dev->of_node, "esp,din-phase", &h->din_phase);
 	h->fifo_depth = FIELD_GET(GENMASK(27, 16), rd(h, FIFOTH)) + 1;
 	if (h->pio) {
 		/* half full either way, single transfers */
