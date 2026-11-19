@@ -166,6 +166,14 @@ static bool pio;
 module_param(pio, bool, 0444);
 MODULE_PARM_DESC(pio, "move data through the FIFO, not the SRAM buffer");
 
+static bool debug;
+module_param(debug, bool, 0644);
+MODULE_PARM_DESC(debug, "print the raw status of every failed command or transfer");
+
+static unsigned int din_phase;
+module_param(din_phase, uint, 0644);
+MODULE_PARM_DESC(din_phase, "where data in is sampled: 0, 1 (90), 4 (180) or 6 (270 degrees), from the next clock change");
+
 static inline u32 rd(struct esp_host *h, u32 r)
 {
 	return readl(h->regs + r);
@@ -376,6 +384,9 @@ static void read_resp(struct esp_host *h, struct mmc_command *cmd, u32 ev)
 		cmd->error = -EILSEQ;
 	else if (ev & (INT_RE | INT_HLE))
 		cmd->error = -EIO;
+	if (cmd->error && debug)
+		dev_warn(h->dev, "slot %u CMD%u arg %08x: %d, RINTSTS %08x STATUS %08x\n",
+			 h->cur->id, cmd->opcode, cmd->arg, cmd->error, ev, rd(h, STATUS));
 	if (cmd->flags & MMC_RSP_136) {
 		cmd->resp[3] = rd(h, RESP(0));
 		cmd->resp[2] = rd(h, RESP(1));
@@ -424,6 +435,11 @@ static void step(struct esp_host *h, u32 ev, u32 id_ev)
 			data->error = -EILSEQ;
 		else if (acc & INT_DATA_ERR || h->id_acc)
 			data->error = -ETIMEDOUT;
+		if (data->error && debug)
+			dev_warn(h->dev, "slot %u CMD%u arg %08x %ux%u: %d, RINTSTS %08x IDSTS %08x STATUS %08x CTYPE %08x CLKDIV %08x\n",
+				 h->cur->id, mrq->cmd->opcode, mrq->cmd->arg, data->blocks,
+				 data->blksz, data->error, acc, h->id_acc, rd(h, STATUS),
+				 rd(h, CTYPE), rd(h, CLKDIV));
 		h->acc &= ~(INT_DTO | INT_DATA_ERR);
 		h->id_acc = 0;
 		if (data->error) {
@@ -609,6 +625,7 @@ static void esp_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 
 	rmw(h, CLKENA, bit | bit << 16, 0);
 	update_clock(h, s->id);
+	wr(h, CLOCK, CLOCK_40MHZ | (din_phase & 7) << 3);
 	if (ios->clock && ios->power_mode != MMC_POWER_OFF) {
 		if (ios->clock < HOST_HZ)
 			div = min_t(u32, DIV_ROUND_UP(HOST_HZ, 2 * ios->clock), 255);
