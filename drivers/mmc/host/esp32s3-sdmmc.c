@@ -882,7 +882,8 @@ static int esp_add_slot(struct esp_host *h, struct device_node *np)
 		mmc->caps |= MMC_CAP_SD_HIGHSPEED | MMC_CAP_MMC_HIGHSPEED;
 	if (mmc->caps & MMC_CAP_SDIO_IRQ)
 		mmc->caps2 |= MMC_CAP2_SDIO_IRQ_NOTHREAD;
-	mmc->max_segs = 64;
+	/* the block queue keeps 64 requests, each w a list of max_segs: no more than one request can use */
+	mmc->max_segs = h->buf_size / PAGE_SIZE + 1;
 	mmc->max_blk_size = 512;
 	mmc->max_req_size = h->buf_size;
 	mmc->max_seg_size = h->buf_size;
