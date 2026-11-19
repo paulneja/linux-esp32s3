@@ -142,6 +142,8 @@ struct esp_host {
 	struct mmc_request *mrq;
 	struct mmc_command *cmd;
 	bool data_wait;
+	bool recover;
+	unsigned int ok_count;
 	size_t pio_pos, pio_len;
 	u32 events;
 	u32 id_events;
@@ -169,6 +171,10 @@ MODULE_PARM_DESC(pio, "move data through the FIFO, not the SRAM buffer");
 static bool debug;
 module_param(debug, bool, 0644);
 MODULE_PARM_DESC(debug, "print the raw status of every failed command or transfer");
+
+static unsigned int fail_data;
+module_param(fail_data, uint, 0644);
+MODULE_PARM_DESC(fail_data, "test hook: report every Nth transfer as a CRC error, 0 never");
 
 static unsigned int din_phase;
 module_param(din_phase, uint, 0644);
@@ -206,6 +212,25 @@ static void reset_fifo_dma(struct esp_host *h)
 	readl_poll_timeout_atomic(h->regs + CTRL, v, !(v & CTRL_FIFO_DMA_RESET), 1, 10000);
 	if (!h->pio)
 		wr(h, BMOD, BMOD_SWR);
+}
+
+static int update_clock(struct esp_host *h, unsigned int id);
+
+/* after a failed transfer the card side state machines may be stuck mid
+ * block, only a whole controller reset brings them back */
+static void reset_all(struct esp_host *h)
+{
+	u32 v;
+
+	if (!h->pio)
+		wr(h, BMOD, 0);
+	rmw(h, CTRL, 0, CTRL_RESET);
+	readl_poll_timeout_atomic(h->regs + CTRL, v, !(v & CTRL_RESET), 1, 100000);
+	if (!h->pio)
+		wr(h, BMOD, BMOD_SWR);
+	wr(h, RINTSTS, ~(INT_SDIO(0) | INT_SDIO(1)));
+	wr(h, IDSTS, ~0);
+	update_clock(h, h->cur->id);
 }
 
 /* clock registers reach the card side only through this pseudo command */
@@ -319,6 +344,7 @@ static void start_request(struct esp_host *h, struct esp_slot *s, struct mmc_req
 	h->cur = s;
 	h->mrq = mrq;
 	h->data_wait = false;
+	h->recover = false;
 	spin_lock_irqsave(&h->lock, flags);
 	h->events = 0;
 	h->id_events = 0;
@@ -370,6 +396,8 @@ static void finish(struct esp_host *h)
 	cancel_delayed_work(&h->timeout);
 	if (h->pio)
 		rmw(h, INTMASK, INT_PIO, 0);
+	if (h->recover)
+		reset_all(h);
 	h->mrq = NULL;
 	h->cmd = NULL;
 	run_next(h);
@@ -419,7 +447,9 @@ static void step(struct esp_host *h, u32 ev, u32 id_ev)
 			return;
 		}
 		if (mrq->cmd->error) {
-			reset_fifo_dma(h);
+			if (!h->pio)
+				wr(h, BMOD, 0);
+			h->recover = true;
 			h->data_wait = false;
 			data->error = mrq->cmd->error;
 			goto stop;
@@ -431,6 +461,10 @@ static void step(struct esp_host *h, u32 ev, u32 id_ev)
 	/* DATA_OVER ends the data after an error too, but for a start bit one */
 	if (h->data_wait && (acc & (INT_DTO | INT_SBE) || h->id_acc)) {
 		h->data_wait = false;
+		if (fail_data && !(acc & INT_DATA_ERR) && ++h->ok_count >= fail_data) {
+			h->ok_count = 0;
+			acc |= INT_DCRC;
+		}
 		if (acc & INT_DCRC)
 			data->error = -EILSEQ;
 		else if (acc & INT_DATA_ERR || h->id_acc)
@@ -443,7 +477,9 @@ static void step(struct esp_host *h, u32 ev, u32 id_ev)
 		h->acc &= ~(INT_DTO | INT_DATA_ERR);
 		h->id_acc = 0;
 		if (data->error) {
-			reset_fifo_dma(h);
+			if (!h->pio)
+				wr(h, BMOD, 0);
+			h->recover = true;
 		} else {
 			if (h->pio)
 				pio_pump(h);
@@ -543,7 +579,6 @@ static void esp_timeout(struct work_struct *work)
 {
 	struct esp_host *h = container_of(work, struct esp_host, timeout.work);
 	struct mmc_request *mrq;
-	u32 v;
 
 	mutex_lock(&h->mutex);
 	mrq = h->mrq;
@@ -554,13 +589,7 @@ static void esp_timeout(struct work_struct *work)
 			h->cmd->error = -ETIMEDOUT;
 		if (mrq->data && !mrq->data->error && h->data_wait)
 			mrq->data->error = -ETIMEDOUT;
-		if (!h->pio)
-			wr(h, BMOD, 0);
-		rmw(h, CTRL, 0, CTRL_RESET);
-		readl_poll_timeout(h->regs + CTRL, v, !(v & CTRL_RESET), 10, 100000);
-		if (!h->pio)
-			wr(h, BMOD, BMOD_SWR);
-		update_clock(h, h->cur->id);
+		h->recover = true;
 		finish(h);
 	}
 	mutex_unlock(&h->mutex);
