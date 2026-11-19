@@ -50,6 +50,7 @@
 #define  CMD_CRC	BIT(8)
 #define  CMD_DATA	BIT(9)
 #define  CMD_WRITE	BIT(10)
+#define  CMD_AUTO_STOP	BIT(12)
 #define  CMD_WAIT_PRV	BIT(13)
 #define  CMD_STOP	BIT(14)
 #define  CMD_INIT	BIT(15)
@@ -73,6 +74,7 @@
 #define  INT_FRUN	BIT(11)
 #define  INT_HLE	BIT(12)
 #define  INT_SBE	BIT(13)
+#define  INT_ACD	BIT(14)
 #define  INT_EBE	BIT(15)
 #define  INT_SDIO(n)	BIT(16 + (n))
 #define  INT_CMD_ERR	(INT_RE | INT_RCRC | INT_RTO | INT_HLE)
@@ -143,12 +145,15 @@ struct esp_host {
 	struct mmc_command *cmd;
 	bool data_wait;
 	bool recover;
+	bool auto_stop;
+	struct mmc_command abort;
 	unsigned int ok_count;
 	size_t pio_pos, pio_len;
 	u32 events;
 	u32 id_events;
 	u32 acc;
 	u32 id_acc;
+	u32 acc_err;
 	unsigned long deadline;
 	struct delayed_work timeout;
 };
@@ -175,6 +180,10 @@ MODULE_PARM_DESC(debug, "print the raw status of every failed command or transfe
 static unsigned int fail_data;
 module_param(fail_data, uint, 0644);
 MODULE_PARM_DESC(fail_data, "test hook: report every Nth transfer as a CRC error, 0 never");
+
+static bool auto_stop;
+module_param(auto_stop, bool, 0644);
+MODULE_PARM_DESC(auto_stop, "the controller sends CMD12 itself after a multi-block transfer, as the IDF does");
 
 static unsigned int din_phase;
 module_param(din_phase, uint, 0644);
@@ -231,6 +240,39 @@ static void reset_all(struct esp_host *h)
 	wr(h, RINTSTS, ~(INT_SDIO(0) | INT_SDIO(1)));
 	wr(h, IDSTS, ~0);
 	update_clock(h, h->cur->id);
+	if (readl_poll_timeout_atomic(h->regs + STATUS, v, !(v & STATUS_BUSY), 10, 50000) && debug)
+		dev_warn(h->dev, "slot %u: the card still holds DAT0 low\n", h->cur->id);
+}
+
+/*
+ * CMD0 w DAT3 low puts a card in SPI mode until it loses power. A card left
+ * sending in 4 bit mode drives DAT3 itself, so it is told to stop first.
+ */
+static void abort_card(struct esp_host *h)
+{
+	unsigned long flags;
+	u32 v, mask = INT_CD | INT_CMD_ERR;
+
+	spin_lock_irqsave(&h->lock, flags);
+	rmw(h, INTMASK, mask, 0);
+	spin_unlock_irqrestore(&h->lock, flags);
+	for (int i = 0; i < 3; i++) {
+		wr(h, RINTSTS, mask);
+		wait_start(h);
+		wr(h, CMDARG, 0);
+		wr(h, CMD, MMC_STOP_TRANSMISSION | CMD_RESP | CMD_STOP | CMD_CARD(h->cur->id) |
+			   CMD_HOLD | CMD_START);
+		readl_poll_timeout_atomic(h->regs + RINTSTS, v, v & INT_CD, 10, 20000);
+		if (!readl_poll_timeout_atomic(h->regs + STATUS, v, !(v & STATUS_BUSY), 10, 50000))
+			break;
+		if (debug)
+			dev_warn(h->dev, "slot %u: DAT0 still low after CMD12, status %08x\n",
+				 h->cur->id, v);
+	}
+	wr(h, RINTSTS, mask);
+	spin_lock_irqsave(&h->lock, flags);
+	rmw(h, INTMASK, 0, mask);
+	spin_unlock_irqrestore(&h->lock, flags);
 }
 
 /* clock registers reach the card side only through this pseudo command */
@@ -264,7 +306,7 @@ static void send_cmd(struct esp_host *h, struct mmc_command *cmd)
 		c |= CMD_STOP;
 	else
 		c |= CMD_WAIT_PRV;
-	if (s->init) {
+	if (s->init || cmd->opcode == MMC_GO_IDLE_STATE) {
 		c |= CMD_INIT;
 		s->init = false;
 	}
@@ -272,6 +314,14 @@ static void send_cmd(struct esp_host *h, struct mmc_command *cmd)
 		c |= CMD_DATA;
 		if (cmd->data->flags & MMC_DATA_WRITE)
 			c |= CMD_WRITE;
+		/* the controller can send CMD12 the moment the last byte is
+		 * in, as the IDF has it do, but QEMU then answers it w a
+		 * timeout, so by default the driver sends it */
+		if (auto_stop && h->mrq->stop && (cmd->opcode == MMC_READ_MULTIPLE_BLOCK ||
+				     cmd->opcode == MMC_WRITE_MULTIPLE_BLOCK)) {
+			c |= CMD_AUTO_STOP;
+			h->auto_stop = true;
+		}
 	}
 	h->cmd = cmd;
 	wait_start(h);
@@ -345,16 +395,20 @@ static void start_request(struct esp_host *h, struct esp_slot *s, struct mmc_req
 	h->mrq = mrq;
 	h->data_wait = false;
 	h->recover = false;
+	h->auto_stop = false;
 	spin_lock_irqsave(&h->lock, flags);
 	h->events = 0;
 	h->id_events = 0;
 	h->acc = 0;
 	h->id_acc = 0;
+	h->acc_err = 0;
 	wr(h, RINTSTS, ~(INT_SDIO(0) | INT_SDIO(1)));
 	wr(h, IDSTS, ~0);
 	spin_unlock_irqrestore(&h->lock, flags);
 	h->deadline = jiffies + t;
 	schedule_delayed_work(&h->timeout, t);
+	if (mrq->cmd->opcode == MMC_GO_IDLE_STATE)
+		abort_card(h);
 	if (mrq->data)
 		start_data(h, mrq->data);
 	send_cmd(h, mrq->cmd);
@@ -469,6 +523,7 @@ static void step(struct esp_host *h, u32 ev, u32 id_ev)
 			data->error = -EILSEQ;
 		else if (acc & INT_DATA_ERR || h->id_acc)
 			data->error = -ETIMEDOUT;
+		h->acc_err = acc & INT_DATA_ERR;
 		if (data->error && debug)
 			dev_warn(h->dev, "slot %u CMD%u arg %08x %ux%u: %d, RINTSTS %08x IDSTS %08x STATUS %08x CTYPE %08x CLKDIV %08x\n",
 				 h->cur->id, mrq->cmd->opcode, mrq->cmd->arg, data->blocks,
@@ -495,16 +550,39 @@ static void step(struct esp_host *h, u32 ev, u32 id_ev)
 		goto stop;
 	}
 
-	if (h->cmd && h->cmd == mrq->stop && (acc & INT_CD)) {
-		read_resp(h, mrq->stop, acc);
+	if (h->cmd && (h->cmd == mrq->stop || h->cmd == &h->abort) && (acc & INT_CD)) {
+		read_resp(h, h->cmd, acc);
 		h->acc &= ~(INT_CD | INT_CMD_ERR);
 		finish(h);
 	}
 	return;
 
 stop:
+	if (mrq->stop && h->auto_stop) {
+		u32 v;
+
+		/* the automatic CMD12 answers in RESP1, it is not in INTMASK */
+		if (!readl_poll_timeout(h->regs + RINTSTS, v, v & INT_ACD, 10, 5000)) {
+			wr(h, RINTSTS, INT_ACD);
+			mrq->stop->resp[0] = rd(h, RESP(1));
+			finish(h);
+			return;
+		}
+		if (debug)
+			dev_warn(h->dev, "slot %u: no automatic CMD12, sending one\n", h->cur->id);
+	}
 	if (mrq->stop && (data->error || !mrq->sbc)) {
 		send_cmd(h, mrq->stop);
+		return;
+	}
+	/* a failed single block read may leave the card sending, as dw_mmc
+	 * does it is told to stop, what it answers does not matter */
+	if (data->error && !(h->acc_err & (INT_DRTO | INT_EBE))) {
+		h->abort.opcode = MMC_STOP_TRANSMISSION;
+		h->abort.arg = 0;
+		h->abort.flags = MMC_RSP_R1B | MMC_CMD_AC;
+		h->abort.error = 0;
+		send_cmd(h, &h->abort);
 		return;
 	}
 	finish(h);
@@ -661,8 +739,8 @@ static void esp_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 		rmw(h, CLKDIV, 0xff << (8 * s->id), div << (8 * s->id));
 		rmw(h, CLKSRC, 3 << (2 * s->id), s->id << (2 * s->id));
 		update_clock(h, s->id);
-		/* the clock gated when idle unless an SDIO card may raise DAT1 */
-		rmw(h, CLKENA, 0, bit | (mmc->caps & MMC_CAP_SDIO_IRQ ? 0 : bit << 16));
+		/* never gated: a card stopped mid block holds its data lines */
+		rmw(h, CLKENA, 0, bit);
 		update_clock(h, s->id);
 		mmc->actual_clock = div ? HOST_HZ / (2 * div) : HOST_HZ;
 	} else {
