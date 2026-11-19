@@ -640,6 +640,14 @@ config ESP32_IPC
 	help
 	  Support IPC with firmware running on the other core of dual core ESP32 chips.
 
+config C6LINK
+	tristate "ESP32-C6 agent over SDIO"
+	depends on MMC
+	help
+	  An ESP32-C6 running the c6/agent firmware of Linux-on-esp32-S3 as an
+	  SDIO slave, seen as /dev/c6link: a byte stream the c6d daemon speaks
+	  the agent's protocol on.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"
