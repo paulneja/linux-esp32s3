@@ -180,6 +180,10 @@ static bool debug;
 module_param(debug, bool, 0644);
 MODULE_PARM_DESC(debug, "print the raw status of every failed command or transfer");
 
+static bool lowpwr = true;
+module_param(lowpwr, bool, 0644);
+MODULE_PARM_DESC(lowpwr, "stop an SD card's clock between commands, an SDIO card's never");
+
 static unsigned int fail_data;
 module_param(fail_data, uint, 0644);
 MODULE_PARM_DESC(fail_data, "test hook: report every Nth transfer as a CRC error, 0 never");
@@ -746,8 +750,12 @@ static void esp_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 		rmw(h, CLKDIV, 0xff << (8 * s->id), div << (8 * s->id));
 		rmw(h, CLKSRC, 3 << (2 * s->id), s->id << (2 * s->id));
 		update_clock(h, s->id);
-		/* never gated: a card stopped mid block holds its data lines */
-		rmw(h, CLKENA, 0, bit);
+		/*
+		 * the controller stops the clock only between commands, never
+		 * mid block. A clock left running at 20 MHz cost the N16's wifi
+		 * half its packets. An SDIO card needs it for its interrupt.
+		 */
+		rmw(h, CLKENA, 0, bit | (lowpwr && !(mmc->caps & MMC_CAP_SDIO_IRQ) ? bit << 16 : 0));
 		update_clock(h, s->id);
 		mmc->actual_clock = div ? HOST_HZ / (2 * div) : HOST_HZ;
 	} else {
