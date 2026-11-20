@@ -15,6 +15,7 @@
 #include <linux/uaccess.h>
 #include <linux/kref.h>
 #include <linux/mutex.h>
+#include <linux/delay.h>
 #include <linux/mmc/host.h>
 #include <linux/mmc/card.h>
 #include <linux/mmc/sdio.h>
@@ -71,6 +72,8 @@ struct c6link {
 	u32 resets;
 	u32 rx_bytes;
 	u32 tx_bytes;
+	u32 irqs;
+	u32 pulls;
 };
 
 static void c6l_free(struct kref *ref)
@@ -151,6 +154,33 @@ static void c6l_sync(struct c6link *c6)
 	c6l_drop_tx(c6);
 }
 
+/*
+ * What the C6 queued for a host before this one stays in its slave until
+ * read, and blocks what comes after it. The agent drops it and starts both
+ * counters again on our interrupt 0, then raises 7. One from before that
+ * never answers: its counters are taken as they are.
+ */
+static bool c6l_restart_slave(struct c6link *c6)
+{
+	int err, i;
+
+	sdio_writel(c6->func, C6L_INT_READY, C6L_INT_CLR, &err);
+	if (!err)
+		sdio_writeb(c6->func, C6L_SLAVE_RESTART, C6L_SLAVE_INT, &err);
+	if (err)
+		return false;
+	for (i = 0; i < 200; i++) {
+		usleep_range(4000, 5000);
+		if (sdio_readl(c6->func, C6L_INT_RAW, &err) & C6L_INT_READY && !err) {
+			sdio_writel(c6->func, C6L_INT_READY, C6L_INT_CLR, &err);
+			dev_info(&c6->func->dev, "the C6 started its queue n counters again in %d ms\n", i * 5);
+			return true;
+		}
+	}
+	dev_info(&c6->func->dev, "no answer to the restart, an agent before 0.1.3 keeps its counters\n");
+	return false;
+}
+
 /* a C6 that just booted: its counters start at 0 */
 static void c6l_reset(struct c6link *c6)
 {
@@ -225,6 +255,7 @@ static bool c6l_pull(struct c6link *c6)
 	memcpy(c6->rx, c6->xbuf + first, n - first);
 	c6->rx_len += n;
 	c6->rx_bytes += n;
+	c6->pulls++;
 	spin_unlock_irqrestore(&c6->lock, flags);
 	wake_up_interruptible(&c6->rwait);
 	return avail > n;
@@ -307,7 +338,9 @@ static void c6l_work(struct work_struct *w)
 		err = mmc_hw_reset(c6->func->card);
 		if (!err)
 			err = c6l_setup(c6);
-		if (!err)
+		if (!err && c6l_restart_slave(c6))
+			c6l_reset(c6);
+		else if (!err)
 			c6l_sync(c6);
 		sdio_release_host(c6->func);
 		if (err) {
@@ -341,6 +374,7 @@ static void c6l_irq(struct sdio_func *func)
 	u32 st;
 	int err;
 
+	c6->irqs++;
 	st = sdio_readl(func, C6L_INT_ST, &err);
 	if (err || !st)
 		return;
@@ -507,6 +541,8 @@ static long c6l_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		info.resets = c6->resets;
 		info.rx_bytes = c6->rx_bytes;
 		info.tx_bytes = c6->tx_bytes;
+		info.irqs = c6->irqs;
+		info.pulls = c6->pulls;
 		sdio_release_host(c6->func);
 		return copy_to_user((void __user *)arg, &info, sizeof(info)) ? -EFAULT : 0;
 	case C6LINK_IOC_RESET:
@@ -561,7 +597,9 @@ static int c6l_probe(struct sdio_func *func, const struct sdio_device_id *id)
 	err = c6l_setup(c6);
 	if (!err)
 		err = c6l_read_shared(c6);
-	if (!err)
+	if (!err && c6l_restart_slave(c6))
+		c6l_reset(c6);
+	else if (!err)
 		c6l_sync(c6);
 	if (!err)
 		err = sdio_claim_irq(func, c6l_irq);

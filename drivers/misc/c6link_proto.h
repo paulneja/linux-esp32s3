@@ -22,6 +22,8 @@ typedef uint32_t u32;
 #define C6L_INT_ST		0x058
 #define C6L_PKT_LEN		0x060
 #define C6L_CONF_W0		0x06C
+/* a byte written here raises the C6's interrupts 0 to 7 */
+#define C6L_SLAVE_INT		0x08C
 #define C6L_INT_CLR		0x0D4
 #define C6L_FUNC1_INT_ENA	0x0DC
 
@@ -31,6 +33,8 @@ typedef uint32_t u32;
 #define C6L_LEN_MASK		0xFFFFF
 #define C6L_INT_GENERAL		0xFFu
 #define C6L_INT_READY		(1u << 7)
+/* asks the agent to drop what it queued n start its counters again */
+#define C6L_SLAVE_RESTART	(1u << 0)
 #define C6L_INT_NEW_PACKET	(1u << 23)
 #define C6L_INT_ENABLE		(C6L_INT_GENERAL | C6L_INT_NEW_PACKET)
 
@@ -103,6 +107,8 @@ struct c6link_info {
 	u32 resets;
 	u32 rx_bytes;
 	u32 tx_bytes;
+	u32 irqs;
+	u32 pulls;
 };
 
 #define C6LINK_IOC_INFO		_IOR('C', 0x60, struct c6link_info)
