@@ -190,23 +190,22 @@ static void esp32_spi_wait_bit(struct esp32_spi *spi, u32 bit)
 	}
 }
 
-static void esp32_spi_prepare_transfer(struct esp32_spi *spi,
-				       struct spi_device *device,
-				       struct spi_transfer *t,
-				       unsigned int n_words)
+static void esp32_spi_set_speed(struct esp32_spi *spi, u32 speed_hz)
 {
+	u32 spi_clock = clk_get_rate(spi->clk);
+	u32 clkcnt, clkdiv = 1;
 	u32 cr;
-	unsigned int mode;
 
-	/* SPI_CLOCK_REG */
-	if (t->speed_hz != spi->speed_hz) {
-		u32 spi_clock = clk_get_rate(spi->clk);
-		u32 clkcnt = DIV_ROUND_UP(spi_clock, t->speed_hz) - 1;
-		u32 clkdiv = 1;
+	if (speed_hz == spi->speed_hz)
+		return;
 
+	if (speed_hz >= spi_clock) {
+		cr = SPI_CLK_EQU_SYSCLK;
+	} else {
+		clkcnt = DIV_ROUND_UP(spi_clock, speed_hz) - 1;
 		if (clkcnt && !FIELD_FIT(SPI_CLKCNT_N, clkcnt)) {
-			clkdiv = t->speed_hz / FIELD_MAX(SPI_CLKCNT_N);
-			clkcnt = DIV_ROUND_UP(spi_clock, t->speed_hz * clkdiv) - 1;
+			clkdiv = speed_hz / FIELD_MAX(SPI_CLKCNT_N);
+			clkcnt = DIV_ROUND_UP(spi_clock, speed_hz * clkdiv) - 1;
 		}
 		if (!clkcnt)
 			clkcnt = 1;
@@ -215,16 +214,20 @@ static void esp32_spi_prepare_transfer(struct esp32_spi *spi,
 			FIELD_PREP(SPI_CLKCNT_N, clkcnt) |
 			FIELD_PREP(SPI_CLKCNT_L, clkcnt) |
 			FIELD_PREP(SPI_CLKCNT_H, (clkcnt + 1) / 2 - 1);
-
-		esp32_spi_write(spi, SPI_CLOCK_REG, cr);
-		spi->speed_hz = t->speed_hz;
 	}
 
-	/* SPI_MS_DLEN_REG */
-	WARN_ON_ONCE(t->bits_per_word == 0);
-	esp32_spi_write(spi, SPI_MS_DLEN_REG,
-			FIELD_PREP(SPI_MS_DATA_BITLEN,
-				   t->bits_per_word * n_words - 1));
+	esp32_spi_write(spi, SPI_CLOCK_REG, cr);
+	spi->speed_hz = speed_hz;
+}
+
+static void esp32_spi_prepare_transfer(struct esp32_spi *spi,
+				       struct spi_device *device,
+				       struct spi_transfer *t)
+{
+	u32 cr;
+	unsigned int mode;
+
+	esp32_spi_set_speed(spi, t->speed_hz);
 
 	/* SPI_USER_REG */
 	cr = SPI_CS_HOLD | SPI_CS_SETUP | SPI_DOUTDIN;
@@ -242,6 +245,52 @@ static void esp32_spi_prepare_transfer(struct esp32_spi *spi,
 	WARN_ON(mode != SPI_NBITS_SINGLE);
 
 	esp32_spi_write(spi, SPI_USER_REG, cr);
+}
+
+/* 16 bit words go out most significant byte first */
+static inline u32 esp32_spi_swap16(u32 v)
+{
+	return ((v & 0x00ff00ff) << 8) | ((v >> 8) & 0x00ff00ff);
+}
+
+static void esp32_spi_fill(struct esp32_spi *spi, const u8 *p,
+			   unsigned int n, bool swap)
+{
+	void __iomem *w = spi->regs + SPI_W0_REG;
+	unsigned int i;
+	u32 v;
+
+	if (IS_ALIGNED((unsigned long)p, 4)) {
+		for (i = 0; i + 4 <= n; i += 4) {
+			v = *(const u32 *)(p + i);
+			writel_relaxed(swap ? esp32_spi_swap16(v) : v, w + i);
+		}
+	} else {
+		for (i = 0; i + 4 <= n; i += 4) {
+			memcpy(&v, p + i, 4);
+			writel_relaxed(swap ? esp32_spi_swap16(v) : v, w + i);
+		}
+	}
+	if (i < n) {
+		v = 0;
+		memcpy(&v, p + i, n - i);
+		writel_relaxed(swap ? esp32_spi_swap16(v) : v, w + i);
+	}
+}
+
+static void esp32_spi_drain(struct esp32_spi *spi, u8 *p,
+			    unsigned int n, bool swap)
+{
+	void __iomem *w = spi->regs + SPI_W0_REG;
+	unsigned int i;
+	u32 v;
+
+	for (i = 0; i < n; i += 4) {
+		v = readl_relaxed(w + i);
+		if (swap)
+			v = esp32_spi_swap16(v);
+		memcpy(p + i, &v, min(4u, n - i));
+	}
 }
 
 static void esp32_spi_start_transfer(struct esp32_spi *spi)
@@ -288,41 +337,35 @@ static int esp32_spi_transfer_one(struct spi_controller *host,
 	struct esp32_spi *spi = spi_controller_get_devdata(host);
 	const u8 *tx_ptr = t->tx_buf;
 	u8 *rx_ptr = t->rx_buf;
-	unsigned int remaining_words = t->len;
+	unsigned int remaining = t->len;
+	bool swap = t->bits_per_word == 16;
+	unsigned int dlen = 0;
 
-	while (remaining_words) {
-		unsigned int n_words = min(remaining_words, ESP32_SPI_FIFO_SIZE);
-		u32 n32 = n_words & -4;
-		u32 r32 = n_words - n32;
+	esp32_spi_prepare_transfer(spi, device, t);
 
-		esp32_spi_prepare_transfer(spi, device, t, n_words);
+	while (remaining) {
+		unsigned int n = min(remaining, ESP32_SPI_FIFO_SIZE);
 
-		if (n32)
-			memcpy_toio(spi->regs + SPI_W0_REG, tx_ptr, n32);
-		if (r32) {
-			u32 w = 0;
-
-			memcpy(&w, tx_ptr + n32, r32);
-			memcpy_toio(spi->regs + SPI_W0_REG + n32, &w, 4);
+		if (n != dlen) {
+			esp32_spi_write(spi, SPI_MS_DLEN_REG,
+					FIELD_PREP(SPI_MS_DATA_BITLEN, n * 8 - 1));
+			dlen = n;
 		}
-		tx_ptr += n_words;
+
+		if (tx_ptr) {
+			esp32_spi_fill(spi, tx_ptr, n, swap);
+			tx_ptr += n;
+		}
 
 		esp32_spi_start_transfer(spi);
 		esp32_spi_wait(spi);
 
 		if (rx_ptr) {
-			if (n32)
-				memcpy_fromio(rx_ptr, spi->regs + SPI_W0_REG, n32);
-			if (r32) {
-				u32 w;
-
-				memcpy_fromio(&w, spi->regs + SPI_W0_REG + n32, 4);
-				memcpy(rx_ptr + n32, &w, r32);
-			}
-			rx_ptr += n_words;
+			esp32_spi_drain(spi, rx_ptr, n, swap);
+			rx_ptr += n;
 		}
 
-		remaining_words -= n_words;
+		remaining -= n;
 	}
 	return 0;
 }
@@ -390,7 +433,7 @@ static int esp32_spi_probe(struct platform_device *pdev)
 		SPI_CS_HIGH | SPI_LSB_FIRST |
 		SPI_TX_DUAL | SPI_TX_QUAD |
 		SPI_RX_DUAL | SPI_RX_QUAD;
-	host->bits_per_word_mask = SPI_BPW_MASK(8);
+	host->bits_per_word_mask = SPI_BPW_MASK(8) | SPI_BPW_MASK(16);
 	host->prepare_message = esp32_spi_prepare_message;
 	host->set_cs = esp32_spi_set_cs;
 	host->transfer_one = esp32_spi_transfer_one;
