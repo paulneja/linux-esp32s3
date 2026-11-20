@@ -788,10 +788,16 @@ static void esp_enable_sdio_irq(struct mmc_host *mmc, int enable)
 	struct esp_host *h = s->host;
 	unsigned long flags;
 
+	bool low;
+
 	spin_lock_irqsave(&h->lock, flags);
 	s->sdio_irq = enable;
 	rmw(h, INTMASK, INT_SDIO(s->id), enable ? INT_SDIO(s->id) : 0);
+	/* a card that held D1 low before this gives no falling edge */
+	low = enable && s->d1 >= 0 && !(readl((void __iomem *)GPIO_IN(s->d1)) & BIT(s->d1 % 32));
 	spin_unlock_irqrestore(&h->lock, flags);
+	if (low)
+		sdio_signal_irq(mmc);
 }
 
 static void esp_ack_sdio_irq(struct mmc_host *mmc)
@@ -873,6 +879,7 @@ static int esp_add_slot(struct esp_host *h, struct device_node *np)
 	}
 	v = readl((void __iomem *)GPIO_IN_SEL(id ? 214 : 181));
 	s->d1 = v & BIT(7) && (v & 0x3f) < 49 ? (v & 0x3f) : -1;
+	dev_dbg(&pdev->dev, "slot %d: D1 on GPIO %d\n", id, s->d1);
 
 	mmc->ops = &esp_ops;
 	mmc->f_min = 400000;
