@@ -390,7 +390,7 @@ static int esp32_spi_probe(struct platform_device *pdev)
 		SPI_CS_HIGH | SPI_LSB_FIRST |
 		SPI_TX_DUAL | SPI_TX_QUAD |
 		SPI_RX_DUAL | SPI_RX_QUAD;
-	host->bits_per_word_mask = SPI_BPW_RANGE_MASK(1, 32);
+	host->bits_per_word_mask = SPI_BPW_MASK(8);
 	host->prepare_message = esp32_spi_prepare_message;
 	host->set_cs = esp32_spi_set_cs;
 	host->transfer_one = esp32_spi_transfer_one;
