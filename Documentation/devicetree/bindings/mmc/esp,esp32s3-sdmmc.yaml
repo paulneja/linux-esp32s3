@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mmc/esp,esp32s3-sdmmc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Espressif ESP32-S3 SDHOST SD/MMC controller
+
+maintainers:
+  - Dhruv Kotian <92019916+dhruvkotian@users.noreply.github.com>
+
+description:
+  The ESP32-S3 SDHOST controller is a Synopsys DesignWare MSHC variant with
+  Espressif clocking and GPIO matrix routing. The driver uses a polled PIO
+  data path and supports 1-bit and 4-bit SD buses.
+
+allOf:
+  - $ref: mmc-controller.yaml#
+
+properties:
+  compatible:
+    const: esp,esp32s3-sdmmc
+
+  reg:
+    maxItems: 1
+
+  pinctrl-0:
+    description: Pin group for CLK, CMD and DAT0, or for CLK, CMD and
+      DAT0-DAT3 on a 4-bit bus.
+
+  pinctrl-names:
+    const: default
+
+  esp,gpio-pins:
+    description: GPIO numbers used for CLK, CMD, DAT0 and optionally
+      DAT1-DAT3, in that order.
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 3
+    maxItems: 6
+
+required:
+  - compatible
+  - reg
+  - esp,gpio-pins
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    mmc@60028000 {
+        compatible = "esp,esp32s3-sdmmc";
+        reg = <0x60028000 0x1000>;
+        esp,gpio-pins = <39 38 40>;
+        bus-width = <1>;
+    };
+  - |
+    mmc@60028000 {
+        compatible = "esp,esp32s3-sdmmc";
+        reg = <0x60028000 0x1000>;
+        esp,gpio-pins = <39 38 40 41 42 47>;
+        bus-width = <4>;
+    };
