@@ -1,3 +1,4 @@
+obj-$(CONFIG_MMC_ESP32S3_SDMMC) += esp32s3_sdmmc.o
 # SPDX-License-Identifier: GPL-2.0
 #
 # Makefile for MMC/SD host controller drivers

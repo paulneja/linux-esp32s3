@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * ESP32-S3-CAM with the microSD socket rewired for a 4-bit bus.
+ *
+ * The stock board only wires DAT0 to GPIO40.  This example assumes DAT1,
+ * DAT2 and DAT3 have been connected to GPIO41, GPIO42 and GPIO47, with
+ * 10k pull-ups on CMD and DAT0-DAT3.  Build the kernel with
+ * CONFIG_BUILTIN_DTB_NAME="esp32s3-devkit-c1-4bit" to use it.
+ */
+
+#include "esp32s3-devkit-c1.dts"
+
+&iomux {
+	sdmmc_4bit_pins: sdmmc_4bit_pins {
+		pinctrl-single,pins = <
+			PIN(38) FUN0_20MA_IE_WPU			/* CMD */
+			PIN(39) FUN0_20MA				/* CLK */
+			PIN(40) FUN0_20MA_IE_WPU			/* D0 */
+			PIN(41) FUN0_20MA_IE_WPU			/* D1 */
+			PIN(42) FUN0_20MA_IE_WPU			/* D2 */
+			PIN(47) FUN0_20MA_IE_WPU>;			/* D3 */
+	};
+};
+
+&sdmmc {
+	pinctrl-0 = <&sdmmc_4bit_pins>;
+	esp,gpio-pins = <39 38 40 41 42 47>; /* CLK, CMD, D0, D1, D2, D3 */
+	bus-width = <4>;
+};
