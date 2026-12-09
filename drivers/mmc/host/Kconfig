@@ -1156,3 +1156,11 @@ config MMC_LITEX
 	  module will be called litex_mmc.
 
 	  If unsure, say N.
+
+config MMC_ESP32S3_SDMMC
+	tristate "ESP32-S3 native SDMMC host"
+	depends on XTENSA
+	depends on OF
+	help
+	  Native SD/MMC host controller support for the Espressif ESP32-S3
+	  SDHOST peripheral.

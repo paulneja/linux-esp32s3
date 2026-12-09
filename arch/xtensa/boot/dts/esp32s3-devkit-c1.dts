@@ -39,6 +39,17 @@
 			PIN(12) (FUN_SEL(4) | FUN_DRV_40MA)	/* SCK */
 			PIN(13) (FUN_SEL(4) | FUN0_20MA_IE_WPU)>;/* MISO */
 	};
+	sdmmc_pins: sdmmc_pins {
+		pinctrl-single,pins = <
+			PIN(38) FUN0_20MA_IE_WPU			/* CMD */
+			PIN(39) FUN0_20MA				/* CLK */
+			PIN(40) FUN0_20MA_IE_WPU>;			/* D0 */
+	};
+	/*
+	 * The SD socket on this board only wires DAT0.  A 4-bit bus needs
+	 * DAT1-DAT3 connected to free GPIOs, for example 41, 42 and 47, plus
+	 * the matching pinctrl entries.  See esp32s3-devkit-c1-4bit.dts.
+	 */
 	uart0_pins: uart0_pins {
 		pinctrl-single,pins = <
 			PIN(43) FUN0_20MA			/* U0TXD */
@@ -80,4 +91,12 @@
 
 &intc {
 	reg = <0x600c2800 0x800>;
+};
+
+&sdmmc {
+	pinctrl-0 = <&sdmmc_pins>;
+	pinctrl-names = "default";
+	esp,gpio-pins = <39 38 40>; /* CLK, CMD, D0 */
+	bus-width = <1>;
+	status = "okay";
 };

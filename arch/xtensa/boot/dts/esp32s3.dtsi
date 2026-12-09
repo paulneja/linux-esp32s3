@@ -123,6 +123,11 @@
 			#interrupt-cells = <2>;
 			status = "disabled";
 		};
+		sdmmc: mmc@60028000 {
+			compatible = "esp,esp32s3-sdmmc";
+			reg = <0x60028000 0x1000>;
+			status = "disabled";
+		};
 
 		gpio_in_mux: gpio_in_mux@60004154 {
 			compatible = "pinctrl-single";
