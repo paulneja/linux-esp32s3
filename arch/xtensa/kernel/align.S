@@ -168,6 +168,50 @@
  */
 
 	.literal_position
+
+	.macro load_required_words op0, user=0
+#if !XCHAL_HAVE_BE
+#if XCHAL_HAVE_DENSITY
+	_beqi	\op0, OP0_L32I_N, .Lrequired_word\@
+#endif
+	extui	a5, a4, INSN_OP1, 4
+	_beqz	a5, .Lrequired_single\@
+	_beqi	a5, OP1_L16UI, .Lrequired_half\@
+	addi	a6, a5, -OP1_L16SI
+	_beqz	a6, .Lrequired_half\@
+	beqi	a5, OP1_L32I, .Lrequired_word\@
+	j	.Linvalid_instruction
+.Lrequired_word\@:
+	extui	a5, a8, 0, 2
+	_beqz	a5, .Lrequired_single\@
+	j	.Lrequired_pair\@
+.Lrequired_half\@:
+	extui	a5, a8, 0, 2
+	bnei	a5, 3, .Lrequired_single\@
+.Lrequired_pair\@:
+#endif
+	.if \user
+	addi	a3, a3, 8
+	l32e	a5, a3, -8
+	l32e	a6, a3, -4
+	.else
+	l32i	a5, a3, 0
+	l32i	a6, a3, 4
+	.endif
+#if !XCHAL_HAVE_BE
+	j	.Lrequired_done\@
+.Lrequired_single\@:
+	.if \user
+	addi	a3, a3, 8
+	l32e	a5, a3, -8
+	.else
+	l32i	a5, a3, 0
+	.endif
+	movi	a6, 0
+.Lrequired_done\@:
+#endif
+	.endm
+
 #ifdef CONFIG_XTENSA_LOAD_STORE
 ENTRY(fast_load_store)
 
@@ -204,20 +248,19 @@ ENTRY(fast_load_store)
 	access_ok a3, a5, a6, a2, .Linvalid_instruction
 1:
 #endif
-	l32i	a5, a3, 0
-	l32i	a6, a3, 4
+	load_required_words a0
 	__src_b	a3, a5, a6		# a3 has the data word
 
 #if XCHAL_HAVE_DENSITY
 	addi	a7, a7, 2		# increment PC (assume 16-bit insn)
-	_beqi	a0, OP0_L32I_N, .Lload_w# l32i.n: jump
+	beqi	a0, OP0_L32I_N, .Lload_w# l32i.n: jump
 	addi	a7, a7, 1
 #else
 	addi	a7, a7, 3
 #endif
 
 	extui	a5, a4, INSN_OP1, 4
-	_beqi	a5, OP1_L32I, .Lload_w
+	beqi	a5, OP1_L32I, .Lload_w
 	bnei	a5, OP1_L8UI, .Lload16
 	extui	a3, a3, 0, 8
 	j	.Lload_w
@@ -274,12 +317,9 @@ ENTRY(fast_unaligned)
 
 	__ssa8	a8
 #ifdef UNALIGNED_USER_EXCEPTION
-	addi	a3, a3, 8
-	l32e	a5, a3, -8
-	l32e	a6, a3, -4
+	load_required_words a5, 1
 #else
-	l32i	a5, a3, 0
-	l32i	a6, a3, 4
+	load_required_words a5
 #endif
 	__src_b	a3, a5, a6		# a3 has the data word
 
