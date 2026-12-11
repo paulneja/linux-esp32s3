@@ -118,7 +118,7 @@ config OF_CONFIGFS
 	depends on OF_OVERLAY && CONFIGFS_FS=y
 	help
 	  /sys/kernel/config/device-tree/overlays: make a directory, write a
-	  compiled overlay to its dtbo file and it is applied; remove the
+	  compiled overlay to its dtbo file and it is applied. Remove the
 	  directory and it comes off again.
 
 config OF_OVERLAY_KUNIT_TEST

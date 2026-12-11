@@ -28,7 +28,7 @@ struct esp32_ipc_temp_cmd {
 struct esp32s3_temp {
 	void *ipc;
 	u32 ipc_addr;
-	struct mutex lock;
+	struct mutex lock;	/* one request at a time */
 	struct esp32_ipc_temp_cmd *cmd;
 };
 
@@ -130,4 +130,4 @@ static struct platform_driver esp32s3_temp_driver = {
 module_platform_driver(esp32s3_temp_driver);
 
 MODULE_DESCRIPTION("ESP32-S3 chip temperature through the firmware IPC");
-MODULE_LICENSE("GPL");
+MODULE_LICENSE("GPL v2");

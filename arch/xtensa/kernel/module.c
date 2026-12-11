@@ -108,13 +108,13 @@ int apply_relocate_add(Elf32_Shdr *sechdrs,
 				value = (signed int)value >> 2;
 #ifdef __XTENSA_EB__
 				w[0] = ((w[0] & ~0x3) |
-					    ((value >> 16) & 0x3));
+					((value >> 16) & 0x3));
 				w[1] = (value >> 8) & 0xff;
 				w[2] = value & 0xff;
 #endif
 #ifdef __XTENSA_EL__
 				w[0] = ((w[0] & ~0xc0) |
-					    ((value << 6) & 0xc0));
+					((value << 6) & 0xc0));
 				w[1] = (value >> 2) & 0xff;
 				w[2] = (value >> 10) & 0xff;
 #endif

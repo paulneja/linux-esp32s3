@@ -140,7 +140,8 @@ static int fmap_read(struct mtd_info *mtd, loff_t from, size_t len, size_t *retl
 	return ret;
 }
 
-static int fmap_write(struct mtd_info *mtd, loff_t to, size_t len, size_t *retlen, const u_char *buf)
+static int fmap_write(struct mtd_info *mtd, loff_t to, size_t len, size_t *retlen,
+		      const u_char *buf)
 {
 	struct fmap *f = mtd->priv;
 
@@ -407,7 +408,7 @@ static int __init fmap_init(void)
 	mmu = ioremap(MMU_TABLE, MMU_ENTRIES * 4);
 	if (!mmu)
 		return -ENOMEM;
-	/* what the firmware left invalid is the window; the rest is taken */
+	/* entries the firmware left invalid are the window, the rest are taken */
 	for (int i = 0; i < MMU_ENTRIES; i++)
 		if (!(readl(&mmu[i]) & MMU_INVALID))
 			set_bit(i, window);
@@ -417,5 +418,5 @@ static int __init fmap_init(void)
 }
 module_init(fmap_init);
 
-MODULE_LICENSE("GPL");
+MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("ESP32-S3 mtd of scattered erase blocks, run in place through the cache MMU");

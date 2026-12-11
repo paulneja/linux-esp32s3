@@ -338,4 +338,4 @@ static void __exit esp32s3_ledc_exit(void)
 module_exit(esp32s3_ledc_exit);
 
 MODULE_DESCRIPTION("ESP32-S3 LEDC PWM driver");
-MODULE_LICENSE("GPL");
+MODULE_LICENSE("GPL v2");

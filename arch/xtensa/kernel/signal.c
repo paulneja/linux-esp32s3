@@ -45,8 +45,7 @@ struct rt_sigframe
 	} xtregs;
 	unsigned char retcode[6];
 	unsigned int window[4];
-	/* not in sigcontext, whose layout is ABI: an atomic interrupted
-	 * between wsr.scompare1 and s32c1i needs it back */
+	/* Outside sigcontext, whose layout is ABI. */
 	unsigned long scompare1;
 };
 

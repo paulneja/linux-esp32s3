@@ -610,13 +610,13 @@ static int delete_vma_from_mm(struct vm_area_struct *vma)
 	vma_iter_clear(&vmi);
 	return 0;
 }
-/*
- * destroy a VMA record
- */
 #ifdef CONFIG_XTENSA_NOMMU_FORK
 #include "nommu-bank.inc"
 #endif
 
+/*
+ * destroy a VMA record
+ */
 static void delete_vma(struct mm_struct *mm, struct vm_area_struct *vma)
 {
 #ifdef CONFIG_XTENSA_NOMMU_FORK
@@ -1293,10 +1293,10 @@ share:
 
 	up_write(&nommu_region_sem);
 
+	/* Executable PSRAM is reached through the instruction-bus alias. */
 	if (IS_ENABLED(CONFIG_XTENSA_PLATFORM_ESP32) &&
-	    (vma->vm_flags & VM_EXEC) && result >= 0x3c000000 && result < 0x3e000000) {
+	    (vma->vm_flags & VM_EXEC) && result >= 0x3c000000 && result < 0x3e000000)
 		result += 0x42000000 - 0x3c000000;
-	}
 	return result;
 
 error_just_free:
@@ -1477,6 +1477,7 @@ static int vmi_shrink_vma(struct vma_iterator *vmi,
 		      unsigned long from, unsigned long to)
 {
 	struct vm_region *region;
+
 	if (vma->vm_region->vm_usage != 1)
 		return -EBUSY;
 #ifdef CONFIG_XTENSA_NOMMU_FORK

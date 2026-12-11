@@ -42,10 +42,9 @@ static z_stream inf_strm, def_strm;
 
 static int __init alloc_workspaces(void)
 {
-	/* With CMODE_NONE jffs2_compress() returns before it ever reaches a
-	 * compressor, so the deflate workspace -- about 264 KiB of vmalloc,
-	 * held for the life of the system -- is never touched. Reading still
-	 * needs inflate: the factory /etc and /home images are compressed.
+	/*
+	 * CMODE_NONE never reaches a compressor, so skip the deflate workspace
+	 * (about 264 KiB of vmalloc). Inflate is still needed to read.
 	 */
 #ifndef CONFIG_JFFS2_CMODE_NONE
 	def_strm.workspace = vmalloc(zlib_deflate_workspacesize(MAX_WBITS,
@@ -99,10 +98,7 @@ static int jffs2_zlib_compress(unsigned char *data_in,
 		return -1;
 
 #ifdef CONFIG_JFFS2_CMODE_NONE
-	/* No deflate workspace was allocated (see alloc_workspaces), so this
-	 * must never run: compr=zlib on the mount line is the one way in.
-	 * Returning -1 makes jffs2_compress() store the node uncompressed.
-	 */
+	/* No deflate workspace (see alloc_workspaces), so store the node uncompressed. */
 	return -1;
 #endif
 	mutex_lock(&deflate_mutex);

@@ -33,10 +33,7 @@ struct esp32_ipc {
 	struct esp32_ipc_queue *hw_q;
 	spinlock_t lock;
 	struct esp32_ipc_client client[ESP32_IPC_CLIENTS_MAX];
-	/* Read index of the write queue as of the last completion pass, so a
-	 * pass runs whenever core 0 consumed something, not only when a
-	 * receive in the same batch happened to succeed.
-	 */
+	/* write queue read index at the last completion pass */
 	u32 tx_read_seen;
 };
 
@@ -137,14 +134,9 @@ static irqreturn_t esp32_ipc_thread_handler(int irq, void *dev)
 	r = READ_ONCE(q->read);
 	rmb();
 
-	/* Completion pass. rx_batch_done is where a client frees the buffers
-	 * core 0 has finished with and wakes its transmit queue. It used to
-	 * run only for a client whose receive callback had just returned
-	 * true, so a batch made of transmit completions alone, or of receives
-	 * that failed for lack of memory, freed nothing -- and under memory
-	 * pressure that is exactly when the buffers are needed back. Run it
-	 * for every client when core 0 has consumed anything since the last
-	 * pass, and still after a successful receive as before.
+	/* rx_batch_done frees the buffers core 0 is done with and wakes the
+	 * transmit queue, so run it when core 0 consumed anything, not only
+	 * after a successful receive.
 	 */
 	for (i = 0; i < ESP32_IPC_CLIENTS_MAX; ++i) {
 		if (!hw->client[i].rx_batch_done)
