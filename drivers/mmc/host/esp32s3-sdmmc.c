@@ -192,6 +192,14 @@ static bool auto_stop;
 module_param(auto_stop, bool, 0644);
 MODULE_PARM_DESC(auto_stop, "the controller sends CMD12 itself after a multi-block transfer, as the IDF does");
 
+static unsigned int pio_kb = 64;
+module_param(pio_kb, uint, 0644);
+MODULE_PARM_DESC(pio_kb, "largest request through the FIFO in KB, halved down to 16 when RAM is short, read when the host starts");
+
+static unsigned int poll_us = 2000;
+module_param(poll_us, uint, 0644);
+MODULE_PARM_DESC(poll_us, "how long to keep moving the FIFO before waiting for its interrupt again, 0 waits every half FIFO");
+
 static int din_phase = -1;
 module_param(din_phase, int, 0644);
 MODULE_PARM_DESC(din_phase, "where data in is sampled: 0, 1 (90), 4 (180) or 6 (270 degrees), from the next clock change, -1 takes esp,din-phase from the device tree");
@@ -637,6 +645,25 @@ static irqreturn_t esp_irq(int irq, void *dev_id)
 	return ret;
 }
 
+/* one interrupt per half FIFO costs more than the data it moves */
+static void pio_poll(struct esp_host *h)
+{
+	bool rx = h->mrq->data->flags & MMC_DATA_READ;
+	ktime_t end = ktime_add_us(ktime_get(), poll_us);
+
+	while (!READ_ONCE(h->events)) {
+		if (rd(h, RINTSTS) & (INT_DTO | INT_DATA_ERR))
+			return;
+		if (rx ? STATUS_COUNT(rd(h, STATUS)) : h->pio_pos < h->pio_len)
+			pio_pump(h);
+		else if (!rx)
+			return;
+		if (ktime_after(ktime_get(), end))
+			return;
+		cpu_relax();
+	}
+}
+
 static irqreturn_t esp_irq_thread(int irq, void *dev_id)
 {
 	struct esp_host *h = dev_id;
@@ -652,6 +679,8 @@ static irqreturn_t esp_irq_thread(int irq, void *dev_id)
 	spin_unlock_irqrestore(&h->lock, flags);
 	if (h->mrq)
 		step(h, ev, id_ev);
+	if (h->mrq && h->pio && h->data_wait && poll_us)
+		pio_poll(h);
 	if (h->mrq && h->pio && h->data_wait) {
 		bool rx = h->mrq->data->flags & MMC_DATA_READ;
 
@@ -973,8 +1002,11 @@ static int esp_probe(struct platform_device *pdev)
 		}
 	}
 	if (h->pio && !h->buf) {
-		h->buf_size = 16384;
-		h->buf = devm_kmalloc(dev, h->buf_size, GFP_KERNEL);
+		for (h->buf_size = clamp(pio_kb, 16U, 256U) * 1024; ; h->buf_size /= 2) {
+			h->buf = devm_kmalloc(dev, h->buf_size, GFP_KERNEL | __GFP_NOWARN);
+			if (h->buf || h->buf_size <= 16384)
+				break;
+		}
 		if (!h->buf)
 			return -ENOMEM;
 	}
