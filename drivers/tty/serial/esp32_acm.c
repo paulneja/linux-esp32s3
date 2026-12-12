@@ -159,27 +159,33 @@ static void esp32s3_acm_put_char_sync(struct uart_port *port, u8 c)
 	esp32s3_acm_push(port);
 }
 
+static void esp32s3_acm_wait_tx(struct uart_port *port)
+{
+	u32 int_ena;
+
+	int_ena = esp32s3_acm_read(port, USB_SERIAL_JTAG_INT_ENA_REG);
+	int_ena |= USB_SERIAL_JTAG_SERIAL_IN_EMPTY_INT_ENA;
+	esp32s3_acm_write(port, USB_SERIAL_JTAG_INT_ENA_REG, int_ena);
+}
+
 static void esp32s3_acm_transmit_buffer(struct uart_port *port)
 {
 	u32 tx_fifo_used;
 	unsigned int pending;
 	u8 ch;
 
-	if (!esp32s3_acm_tx_fifo_free(port))
+	if (!esp32s3_acm_tx_fifo_free(port)) {
+		esp32s3_acm_wait_tx(port);
 		return;
+	}
 
 	tx_fifo_used = esp32s3_acm_tx_fifo_cnt(port);
 	pending = uart_port_tx_limited(port, ch,
 				       ESP32S3_ACM_TX_FIFO_SIZE - tx_fifo_used,
 				       true, esp32s3_acm_put_char(port, ch),
 				       ({}));
-	if (pending) {
-		u32 int_ena;
-
-		int_ena = esp32s3_acm_read(port, USB_SERIAL_JTAG_INT_ENA_REG);
-		int_ena |= USB_SERIAL_JTAG_SERIAL_IN_EMPTY_INT_ENA;
-		esp32s3_acm_write(port, USB_SERIAL_JTAG_INT_ENA_REG, int_ena);
-	}
+	if (pending)
+		esp32s3_acm_wait_tx(port);
 	esp32s3_acm_push(port);
 }
 
