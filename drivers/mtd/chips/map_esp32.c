@@ -15,6 +15,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/types.h>
 #include <asm/timex.h>
@@ -67,6 +68,10 @@ struct esp32_ipc_flash {
 	 * and a read from another task in that window returns garbage.
 	 */
 	struct mutex lock;
+	/* below this the partitions are core 0's, where the cache MMU holds
+	 * the firmware's own mapping and not the flash in order
+	 */
+	u32 ipc_end;
 };
 
 static struct esp32_ipc_flash *flash_hw;
@@ -177,13 +182,26 @@ static int map_esp32_read(struct mtd_info *mtd, loff_t from, size_t len,
 			  size_t *retlen, u_char *buf)
 {
 	struct esp32_ipc_flash *hw = mtd->priv;
-	struct map_info *map = hw->map;
+	size_t done = 0;
+	int ret = 0;
 
-	mutex_lock(&hw->lock);
-	map_copy_from(map, buf, from, len);
-	mutex_unlock(&hw->lock);
-	*retlen = len;
-	return 0;
+	while (done < len && from + done < hw->ipc_end) {
+		u32 n = min_t(u64, min_t(size_t, len - done, SZ_4K),
+			      hw->ipc_end - from - done);
+
+		ret = esp32_ipc_flash_read(hw, from + done, n, buf + done);
+		if (ret)
+			break;
+		done += n;
+	}
+	if (!ret && done < len) {
+		mutex_lock(&hw->lock);
+		map_copy_from(hw->map, buf + done, from + done, len - done);
+		mutex_unlock(&hw->lock);
+		done = len;
+	}
+	*retlen = done;
+	return ret;
 }
 
 static void map_esp32_nop(struct mtd_info *mtd)
@@ -430,6 +448,8 @@ static int esp32_flash_parse_partitions(struct mtd_info *mtd,
 				break;
 			mp->size = p->size;
 			mp->offset = p->offset;
+			if (p->type != 0x40)
+				hw->ipc_end = max(hw->ipc_end, p->offset + p->size);
 			mp->name = kstrdup(p->name, GFP_KERNEL);
 		}
 		ret = i;
