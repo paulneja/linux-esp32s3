@@ -168,9 +168,13 @@ static void esp32s3_acm_wait_tx(struct uart_port *port)
 	esp32s3_acm_write(port, USB_SERIAL_JTAG_INT_ENA_REG, int_ena);
 }
 
+/* a full last packet leaves the host waiting, a zero length one ends the transfer */
+static bool esp32s3_acm_zlp;
+
 static void esp32s3_acm_transmit_buffer(struct uart_port *port)
 {
-	u32 tx_fifo_used;
+	bool zlp = esp32s3_acm_zlp;
+	u32 tx_fifo_used, sent;
 	unsigned int pending;
 	u8 ch;
 
@@ -180,11 +184,16 @@ static void esp32s3_acm_transmit_buffer(struct uart_port *port)
 	}
 
 	tx_fifo_used = esp32s3_acm_tx_fifo_cnt(port);
+	sent = port->icount.tx;
 	pending = uart_port_tx_limited(port, ch,
 				       ESP32S3_ACM_TX_FIFO_SIZE - tx_fifo_used,
 				       true, esp32s3_acm_put_char(port, ch),
 				       ({}));
-	if (pending)
+	sent = port->icount.tx - sent;
+	if (!sent && !tx_fifo_used && !zlp)
+		return;
+	esp32s3_acm_zlp = tx_fifo_used + sent == ESP32S3_ACM_TX_FIFO_SIZE;
+	if (pending || esp32s3_acm_zlp)
 		esp32s3_acm_wait_tx(port);
 	esp32s3_acm_push(port);
 }
