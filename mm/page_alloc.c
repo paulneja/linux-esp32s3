@@ -8071,6 +8071,50 @@ void *nommu_pages_exact(size_t size, gfp_t gfp)
  * a free aligned block of 32. Whole buddies come off the lists, what is over
  * goes back once the lock is gone.
  */
+/*
+ * Takes the free buddies from head on until they cover [lo, hi) and gives
+ * back what is outside. Called w the zone lock held, drops it.
+ */
+static void *nommu_take_run(struct zone *zone, unsigned long flags, unsigned long head,
+			    unsigned long lo, unsigned long hi, gfp_t gfp)
+{
+	unsigned long pfn, end;
+	struct page *page;
+
+	for (pfn = head; pfn < hi;) {
+		unsigned int order;
+
+		page = pfn_to_page(pfn);
+		order = buddy_order(page);
+		del_page_from_free_list(page, zone, order, MIGRATE_MOVABLE);
+		pfn += 1UL << order;
+	}
+	end = pfn;
+	spin_unlock_irqrestore(&zone->lock, flags);
+
+	for (pfn = head; pfn < end;) {
+		unsigned int order = 0;
+
+		page = pfn_to_page(pfn);
+		while (order < MAX_PAGE_ORDER && pfn + (2UL << order) <= end &&
+		       !(pfn & ((2UL << order) - 1)))
+			order++;
+		prep_new_page(page, order, gfp & ~__GFP_COMP, 0);
+		set_page_refcounted(page);
+		split_page(page, order);
+		pfn += 1UL << order;
+	}
+	for (pfn = head; pfn < end; pfn++)
+		if (pfn < lo || pfn >= hi)
+			__free_page(pfn_to_page(pfn));
+	return page_address(pfn_to_page(lo));
+}
+
+/*
+ * First fit for a nommu map: the lowest run of free pages in movable
+ * pageblocks that holds nr of them. 17 pages then need 17 free in a row, not
+ * a free aligned block of 32.
+ */
 void *nommu_alloc_run(unsigned long nr, gfp_t gfp)
 {
 	unsigned long pfn, end, start = 0, run = 0, flags;
@@ -8100,7 +8144,8 @@ void *nommu_alloc_run(unsigned long nr, gfp_t gfp)
 				run += 1UL << buddy_order(page);
 				pfn += 1UL << buddy_order(page);
 				if (run >= nr)
-					goto found;
+					return nommu_take_run(zone, flags, start, start,
+							      start + nr, gfp);
 			} else {
 				run = 0;
 				pfn++;
@@ -8110,33 +8155,45 @@ next:
 		spin_unlock_irqrestore(&zone->lock, flags);
 	}
 	return NULL;
+}
 
-found:
-	for (pfn = start; pfn < start + nr;) {
-		unsigned int order;
+/* the top nr pages of the highest free run in the caller's zone that holds them */
+void *nommu_alloc_top(unsigned long nr, gfp_t gfp)
+{
+	struct zone *zone = &first_online_pgdat()->node_zones[gfp_zone(gfp)];
+	unsigned long pfn, end, flags, start = 0, run = 0, best = 0, best_end = 0;
+	struct page *page;
 
+	if (!populated_zone(zone))
+		return NULL;
+	spin_lock_irqsave(&zone->lock, flags);
+	if (zone_page_state(zone, NR_FREE_PAGES) < min_wmark_pages(zone) + nr)
+		goto none;
+	end = zone_end_pfn(zone);
+	for (pfn = zone->zone_start_pfn; pfn < end;) {
 		page = pfn_to_page(pfn);
-		order = buddy_order(page);
-		del_page_from_free_list(page, zone, order, MIGRATE_MOVABLE);
-		pfn += 1UL << order;
+		if (PageBuddy(page) &&
+		    get_pageblock_migratetype(page) == MIGRATE_MOVABLE) {
+			if (!run)
+				start = pfn;
+			run += 1UL << buddy_order(page);
+			pfn += 1UL << buddy_order(page);
+			if (run >= nr) {
+				best = start;
+				best_end = pfn;
+			}
+		} else {
+			run = 0;
+			pfn++;
+		}
 	}
-	end = pfn;
+	if (!best_end)
+		goto none;
+	for (pfn = best; pfn + (1UL << buddy_order(pfn_to_page(pfn))) <= best_end - nr;)
+		pfn += 1UL << buddy_order(pfn_to_page(pfn));
+	return nommu_take_run(zone, flags, pfn, best_end - nr, best_end, gfp);
+none:
 	spin_unlock_irqrestore(&zone->lock, flags);
-
-	for (pfn = start; pfn < end;) {
-		unsigned int order = 0;
-
-		page = pfn_to_page(pfn);
-		while (order < MAX_PAGE_ORDER && pfn + (2UL << order) <= end &&
-		       !(pfn & ((2UL << order) - 1)))
-			order++;
-		prep_new_page(page, order, gfp & ~__GFP_COMP, 0);
-		set_page_refcounted(page);
-		split_page(page, order);
-		pfn += 1UL << order;
-	}
-	for (pfn = start + nr; pfn < end; pfn++)
-		__free_page(pfn_to_page(pfn));
-	return page_address(pfn_to_page(start));
+	return NULL;
 }
 #endif

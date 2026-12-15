@@ -2017,6 +2017,9 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
 		if (pages && vma->nommu_bank)
 			break;
 #endif
+		/* the linear alias of a lined up piece is not coherent w it */
+		if (pages && nommu_bigmap_addr(start))
+			break;
 		/* protect what we can, including chardevs */
 		if ((vma->vm_flags & (VM_IO | VM_PFNMAP)) ||
 		    !(vm_flags & vma->vm_flags))

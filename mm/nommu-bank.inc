@@ -261,7 +261,7 @@ static inline volatile u32 *s3_mmu_entry(unsigned long addr)
 
 static bool bank_mmu_psram(unsigned long addr)
 {
-	return addr >= 0x3c000000 && addr < 0x3e000000 &&
+	return addr >= PAGE_OFFSET && addr < 0x3e000000 &&
 	       (*s3_mmu_entry(addr) & S3_MMU_KIND) == S3_MMU_PSRAM;
 }
 
@@ -593,7 +593,7 @@ checked_users:
 			return -ENOMEM;
 		for (addr = src->vm_region->vm_start;
 		     addr < src->vm_region->vm_top; addr += PAGE_SIZE)
-			if (page_count(virt_to_page((void *)addr)) != 1)
+			if (page_count(nommu_user_page(addr)) != 1)
 				return -EBUSY;
 	}
 	vma_iter_set(&src_iter, 0);

@@ -22,6 +22,8 @@
 #include <linux/workqueue.h>
 #include <uapi/mtd/esp32-flashmap.h>
 
+#include <platform/cache.h>
+
 #define MMU_TABLE	0x600c5000
 #define MMU_ENTRIES	512
 #define MMU_INVALID	0x4000
@@ -56,6 +58,7 @@ struct fmap {
 static DEFINE_MUTEX(lock);
 static LIST_HEAD(maps);
 static u32 __iomem *mmu;
+static bool window_ready;
 static DECLARE_BITMAP(window, MMU_ENTRIES);
 
 /* the sync size registers count cache lines, not bytes */
@@ -216,6 +219,28 @@ static int map_window(struct fmap *f)
 	f->win = at;
 	set_window(f, true);
 	return 0;
+}
+
+int esp32_mmu_window_get(unsigned int count)
+{
+	int at = -1;
+
+	mutex_lock(&lock);
+	if (window_ready && count && count <= MMU_ENTRIES)
+		for (at = MMU_ENTRIES - count; at >= 0; at--)
+			if (find_next_bit(window, at + count, at) >= at + count)
+				break;
+	if (at >= 0)
+		bitmap_set(window, at, count);
+	mutex_unlock(&lock);
+	return at >= 0 ? at : -ENOSPC;
+}
+
+void esp32_mmu_window_put(unsigned int at, unsigned int count)
+{
+	mutex_lock(&lock);
+	bitmap_clear(window, at, count);
+	mutex_unlock(&lock);
 }
 
 static void unmap_window(struct fmap *f)
@@ -414,6 +439,7 @@ static int __init fmap_init(void)
 			set_bit(i, window);
 	pr_info("flashmap: %u MMU entries free for blocks out of order\n",
 		MMU_ENTRIES - bitmap_weight(window, MMU_ENTRIES));
+	window_ready = true;
 	return misc_register(&fmap_dev);
 }
 module_init(fmap_init);

@@ -508,16 +508,17 @@ static void delete_nommu_region(struct vm_region *region)
 	validate_nommu_regions();
 }
 
+static bool bigmap_put(unsigned long addr);
+
 /*
  * free a contiguous series of pages
  */
 static void free_page_series(unsigned long from, unsigned long to)
 {
 	for (; from < to; from += PAGE_SIZE) {
-		struct page *page = virt_to_page((void *)from);
-
 		atomic_long_dec(&mmap_pages_allocated);
-		put_page(page);
+		if (!bigmap_put(from))
+			put_page(virt_to_page((void *)from));
 	}
 }
 
@@ -610,8 +611,34 @@ static int delete_vma_from_mm(struct vm_area_struct *vma)
 	vma_iter_clear(&vmi);
 	return 0;
 }
+static struct page *nommu_user_page(unsigned long addr);
+
 #ifdef CONFIG_XTENSA_NOMMU_FORK
 #include "nommu-bank.inc"
+#endif
+#if defined(CONFIG_XTENSA_NOMMU_FORK) && defined(CONFIG_XTENSA_PLATFORM_ESP32) && \
+	defined(CONFIG_MTD_ESP32_FLASHMAP)
+#include "nommu-bigmap.inc"
+#else
+static void *bigmap_alloc(unsigned long pages)
+{
+	return NULL;
+}
+
+static bool bigmap_first(void)
+{
+	return false;
+}
+
+static bool bigmap_put(unsigned long addr)
+{
+	return false;
+}
+
+static struct page *nommu_user_page(unsigned long addr)
+{
+	return virt_to_page((void *)addr);
+}
 #endif
 
 /*
@@ -927,8 +954,12 @@ static int do_mmap_shared_file(struct vm_area_struct *vma)
 static DEFINE_MUTEX(nommu_drop_lock);
 static unsigned long nommu_drop_count, nommu_last_drop;
 module_param_named(drop_retries, nommu_drop_count, ulong, 0444);
-/* maps of at most this many pages come reclaimable, apart from the big ones */
-static unsigned int nommu_small_pages;
+/*
+ * maps of at most this many pages take the highest free run of ZONE_MOVABLE:
+ * what the services ask while they run gathers at its top, the long runs
+ * stay below
+ */
+static unsigned int nommu_small_pages = 8;
 module_param_named(small_pages, nommu_small_pages, uint, 0644);
 /* when no aligned block is free, look for a run of free pages that is enough */
 static bool nommu_first_fit = true;
@@ -953,11 +984,15 @@ module_param_named(show_mem, nommu_show_mem, bool, 0644);
  */
 static void *nommu_alloc_user(size_t size, bool try)
 {
-	gfp_t gfp = GFP_KERNEL | __GFP_NOWARN;
+	gfp_t gfp = GFP_KERNEL | __GFP_NOWARN | __GFP_MOVABLE | __GFP_HIGHMEM;
+	unsigned long nr = PAGE_ALIGN(size) >> PAGE_SHIFT;
 	void *base;
 
-	gfp |= size >> PAGE_SHIFT <= READ_ONCE(nommu_small_pages) ?
-		__GFP_RECLAIMABLE : __GFP_MOVABLE | __GFP_HIGHMEM;
+	if (nr <= READ_ONCE(nommu_small_pages)) {
+		base = nommu_alloc_top(nr, gfp);
+		if (base)
+			return base;
+	}
 	base = nommu_pages_exact(size, gfp | __GFP_NORETRY);
 	if (base)
 		return base;
@@ -1032,7 +1067,13 @@ static int do_mmap_private(struct vm_area_struct *vma,
 	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
 		total = point;
 
-	base = nommu_alloc_user(total << PAGE_SHIFT, try);
+	base = NULL;
+	if (!try && !(vma->vm_flags & VM_EXEC) && bigmap_first())
+		base = bigmap_alloc(total);
+	if (!base)
+		base = nommu_alloc_user(total << PAGE_SHIFT, try);
+	if (!base && !try && !(vma->vm_flags & VM_EXEC))
+		base = bigmap_alloc(total);
 	if (!base)
 		goto enomem;
 

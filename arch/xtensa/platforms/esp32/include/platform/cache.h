@@ -13,6 +13,10 @@
  * drop the instruction cache over the same bytes on the code bus */
 void esp32_cache_sync(unsigned long addr, unsigned long size);
 
+/* free cache MMU entries, shared w the flashmap, taken from the top */
+int esp32_mmu_window_get(unsigned int count);
+void esp32_mmu_window_put(unsigned int at, unsigned int count);
+
 static inline unsigned long esp32_dbus_addr(unsigned long addr)
 {
 	if (addr >= ESP32_IBUS_PSRAM && addr < ESP32_IBUS_PSRAM + ESP32_PSRAM_WINDOW)
