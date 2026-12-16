@@ -202,13 +202,14 @@ static void esp32_spi_set_speed(struct esp32_spi *spi, u32 speed_hz)
 	if (speed_hz >= spi_clock) {
 		cr = SPI_CLK_EQU_SYSCLK;
 	} else {
-		clkcnt = DIV_ROUND_UP(spi_clock, speed_hz) - 1;
-		if (clkcnt && !FIELD_FIT(SPI_CLKCNT_N, clkcnt)) {
-			clkdiv = speed_hz / FIELD_MAX(SPI_CLKCNT_N);
-			clkcnt = DIV_ROUND_UP(spi_clock, speed_hz * clkdiv) - 1;
+		u32 div = DIV_ROUND_UP(spi_clock, speed_hz);
+
+		if (div > FIELD_MAX(SPI_CLKCNT_N) + 1) {
+			clkdiv = min_t(u32, DIV_ROUND_UP(div, FIELD_MAX(SPI_CLKCNT_N) + 1),
+				       FIELD_MAX(SPI_CLKDIV_PRE) + 1);
+			div = DIV_ROUND_UP(spi_clock, speed_hz * clkdiv);
 		}
-		if (!clkcnt)
-			clkcnt = 1;
+		clkcnt = clamp_t(u32, div, 2, FIELD_MAX(SPI_CLKCNT_N) + 1) - 1;
 
 		cr = FIELD_PREP(SPI_CLKDIV_PRE, clkdiv - 1) |
 			FIELD_PREP(SPI_CLKCNT_N, clkcnt) |
