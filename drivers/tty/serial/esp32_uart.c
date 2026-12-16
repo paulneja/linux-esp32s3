@@ -13,6 +13,7 @@
 #include <linux/property.h>
 #include <linux/reset.h>
 #include <linux/serial_core.h>
+#include <linux/serial_esp32.h>
 #include <linux/slab.h>
 #include <linux/tty_flip.h>
 #include <asm/timex.h>
@@ -154,10 +155,45 @@ MODULE_DEVICE_TABLE(of, esp32_uart_dt_ids);
 
 static struct esp32_port *esp32_uart_ports[UART_NR];
 
+/*
+ * The console's input while a flash operation keeps interrupts off: the FIFO
+ * fills in 11 ms at 115200 and a 64 KiB erase takes up to 160 ms. In IRAM
+ * because the flash cache, and PSRAM behind it, is off while it fills.
+ */
+struct esp32_uart_stash esp32_uart_stash __section(".xiptext") __aligned(4);
+EXPORT_SYMBOL_GPL(esp32_uart_stash);
+static struct uart_port *esp32_uart_stash_port;
+
 static const struct esp32_uart_variant *port_variant(struct uart_port *port)
 {
 	return port->private_data;
 }
+
+/* with interrupts still off, so nothing the FIFO took after it goes first */
+void esp32_uart_stash_push(void)
+{
+	struct esp32_uart_stash *s = &esp32_uart_stash;
+	struct uart_port *port = esp32_uart_stash_port;
+	u32 i, n = READ_ONCE(s->len);
+
+	if (!n)
+		return;
+	WRITE_ONCE(s->len, 0);
+	if (!port)
+		return;
+	spin_lock(&port->lock);
+	for (i = 0; i < n; i++) {
+		u8 c = READ_ONCE(s->buf[i / 4]) >> (i % 4 * 8);
+
+		if (uart_handle_sysrq_char(port, c))
+			continue;
+		tty_insert_flip_char(&port->state->port, c, TTY_NORMAL);
+		++port->icount.rx;
+	}
+	spin_unlock(&port->lock);
+	tty_flip_buffer_push(&port->state->port);
+}
+EXPORT_SYMBOL_GPL(esp32_uart_stash_push);
 
 static void esp32_uart_write(struct uart_port *port, unsigned long reg, u32 v)
 {
@@ -402,6 +438,12 @@ static int esp32_uart_startup(struct uart_port *port)
 	esp32_uart_write(port, UART_INT_ENA_REG, rx_ints);
 	spin_unlock_irqrestore(&port->lock, flags);
 
+	if (uart_console(port) && !READ_ONCE(esp32_uart_stash.base)) {
+		esp32_uart_stash_port = port;
+		WRITE_ONCE(esp32_uart_stash.cnt_mask, port_variant(port)->rxfifo_cnt_mask);
+		WRITE_ONCE(esp32_uart_stash.base, (u32)port->membase);
+	}
+
 	return ret;
 }
 
@@ -409,6 +451,8 @@ static void esp32_uart_shutdown(struct uart_port *port)
 {
 	struct esp32_port *sport = container_of(port, struct esp32_port, port);
 
+	if (esp32_uart_stash_port == port)
+		WRITE_ONCE(esp32_uart_stash.base, 0);
 	esp32_uart_write(port, UART_INT_ENA_REG, 0);
 	free_irq(port->irq, port);
 	clk_disable_unprepare(sport->clk);

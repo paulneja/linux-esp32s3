@@ -15,6 +15,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/serial_esp32.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/types.h>
@@ -227,15 +228,19 @@ static int map_esp32_erase(struct mtd_info *mtd, struct erase_info *info)
 	return esp32_ipc_flash_erase(hw, info->addr, info->len);
 }
 
-static void __xipram esp32_ipc_flash_io_iram(struct esp32_ipc_flash_cmd *cmd)
+static void __xipram esp32_ipc_flash_io_iram(struct esp32_ipc_flash_cmd *cmd,
+					    struct esp32_uart_stash *stash)
 {
 	unsigned long flags;
 
 	local_irq_save(flags);
 	WRITE_ONCE(cmd->local_state, ESP32_IPC_FLASH_STATE_READY);
 	wmb();
-	while (READ_ONCE(cmd->remote_state) != ESP32_IPC_FLASH_STATE_DONE)
+	while (READ_ONCE(cmd->remote_state) != ESP32_IPC_FLASH_STATE_DONE) {
+		esp32_uart_stash_poll(stash);
 		rmb();
+	}
+	esp32_uart_stash_push();
 	local_irq_restore(flags);
 }
 
@@ -266,7 +271,7 @@ static int esp32_ipc_flash_io(struct esp32_ipc_flash *hw,
 	if (READ_ONCE(cmd->remote_state) != ESP32_IPC_FLASH_STATE_READY)
 		return -EINVAL;
 	t0 = get_ccount();
-	esp32_ipc_flash_io_iram(cmd);
+	esp32_ipc_flash_io_iram(cmd, ESP32_UART_STASH);
 	us = (get_ccount() - t0) / (ccount_freq / 1000000);
 	++irqoff_ops;
 	if (us > 8000)
