@@ -3,7 +3,6 @@
 #include <linux/sched/signal.h>
 #include <linux/moduleparam.h>
 
-/* Successful forks are normal operation, not console diagnostics. */
 static bool nommu_bank_trace;
 module_param_named(fork_bank_trace, nommu_bank_trace, bool, 0600);
 MODULE_PARM_DESC(fork_bank_trace, "Log successful NOMMU bank forks (default off)");
@@ -208,7 +207,6 @@ static void bank_copy(struct nommu_bank *bank, bool save)
 	}
 }
 
-/* Exchange a resident page with a shadow page. */
 static void bank_swap_page(void *resident, void *shadow)
 {
 	unsigned long *a = resident, *b = shadow;

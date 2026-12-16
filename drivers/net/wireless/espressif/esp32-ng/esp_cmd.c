@@ -49,11 +49,8 @@ static struct command_node *get_free_cmd_node(struct esp_adapter *adapter)
 	cmd_node->cmd_skb = esp_alloc_skb(ESP_SIZE_OF_CMD_NODE);
 	if (!cmd_node->cmd_skb) {
 		esp_err("No free cmd node skb found\n");
-		/* Put it back. Returning a node with no skb leaked it: every
-		 * caller checks cmd_skb and gives up without recycling, so a
-		 * run of allocation failures emptied the pool permanently and
-		 * every later scan or association failed with "No free cmd
-		 * node found" until reboot.
+		/* put it back: callers give up on a node with no skb without
+		 * recycling it, so the pool would drain for good
 		 */
 		spin_lock_bh(&adapter->cmd_free_queue_lock);
 		list_add_tail(&cmd_node->list, &adapter->cmd_free_queue);
@@ -279,7 +276,7 @@ static int wait_and_decode_cmd_resp(struct esp_wifi_device *priv,
 		break;
 	}
 
-	/* still pending? cant go to the free list yet. no bigamy */
+	/* still pending, it cannot go to the free list yet */
 	spin_lock_bh(&adapter->cmd_pending_queue_lock);
 	if (!list_empty(&cmd_node->list))
 		list_del_init(&cmd_node->list);
@@ -452,12 +449,9 @@ struct command_node *prepare_command_request(struct esp_adapter *adapter, u8 cmd
 		return NULL;
 	}
 
-	/* skb_put() past the tail is skb_over_panic(), and the association
-	 * command carries information elements whose length the peer
-	 * influences, so refuse rather than panic. The bound is what the
-	 * transport will actually send: write_packet() drops anything over
-	 * SHMEM_BUF_SIZE minus the header, so a node that fits but exceeds
-	 * that would be built, queued and then silently discarded.
+	/* skb_put() past the tail panics and association IEs have lengths the
+	 * peer influences. write_packet() silently drops anything over
+	 * SHMEM_BUF_SIZE minus the header, so that is the bound.
 	 */
 	if (len > ESP_MAX_CMD_PAYLOAD) {
 		esp_err("command 0x%X payload %zu exceeds the %u byte limit\n",

@@ -144,10 +144,7 @@ static int process_rx_buf(struct esp_wifi_shmem *hw, struct sk_buff *skb)
 		return -EINVAL;
 	}
 
-	/* In u32: len is u16 and adding the header to it wrapped, so a length
-	 * near 65535 passed the test below and left an 11 byte packet of
-	 * whatever happened to be in the buffer.
-	 */
+	/* in u32: len is u16 and adding the header could wrap past the check */
 	total = (u32)len + sizeof(struct esp_payload_header);
 
 	if (total > SHMEM_BUF_SIZE) {
@@ -177,11 +174,9 @@ static bool esp_wifi_shmem_handle_rx(struct esp_wifi_shmem *hw, void *p)
 	u8 *rx_buf;
 	int ret;
 
-	/* Read the header first and copy only what the packet says it is. The
-	 * firmware allocates exactly payload plus header -- as little as 12
-	 * bytes for a short command response -- so copying a fixed
-	 * SHMEM_BUF_SIZE read past the end of core 0's allocation, and paid
-	 * for 1600 bytes on every packet besides.
+	/* copy only what the header says: the firmware allocates exactly
+	 * payload plus header, as little as 12 bytes, so a fixed
+	 * SHMEM_BUF_SIZE copy reads past core 0's allocation
 	 */
 	total = (u32)le16_to_cpu(src->len) + le16_to_cpu(src->offset);
 	if (total < sizeof(*src) || total > SHMEM_BUF_SIZE) {
@@ -233,9 +228,8 @@ static void esp_wifi_shmem_rx_batch(void *dev, u32 tag)
 	struct esp_wifi_shmem *hw = dev;
 
 	esp_process_new_packet_intr(&hw->adapter);
-	/* Transmit completion must not depend on a receive having succeeded:
-	 * this is the only caller of handle_tx, which is the only place skbs
-	 * leave tx_q and the only place esp_tx_resume() wakes the queue.
+	/* not only after a good receive: this is the only caller of handle_tx,
+	 * the only place skbs leave tx_q and esp_tx_resume() wakes the queue
 	 */
 	esp_wifi_shmem_handle_tx(hw, tag);
 }
@@ -259,10 +253,8 @@ static int esp_wifi_shmem_probe(struct platform_device *pdev)
 	if (ret < 0)
 		return ret;
 
-	/* Bring the adapter up before core 0 can deliver anything to it:
-	 * there is no way to unregister an IPC receiver, so registering first
-	 * and then failing esp_wifi_init() left core 0 a callback into a
-	 * half-initialised, devm-freed object.
+	/* init before registering: an IPC receiver cannot be unregistered, so
+	 * a failed init would leave core 0 a callback into freed memory
 	 */
 	ret = esp_wifi_init(&hw->adapter, &if_ops);
 	if (ret < 0)

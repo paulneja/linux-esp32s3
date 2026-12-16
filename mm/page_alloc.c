@@ -8066,12 +8066,6 @@ void *nommu_pages_exact(size_t size, gfp_t gfp)
 }
 
 /*
- * First fit for a nommu map: the lowest run of free pages in movable
- * pageblocks that holds nr of them. 17 pages then need 17 free in a row, not
- * a free aligned block of 32. Whole buddies come off the lists, what is over
- * goes back once the lock is gone.
- */
-/*
  * Takes the free buddies from head on until they cover [lo, hi) and gives
  * back what is outside. Called w the zone lock held, drops it.
  */

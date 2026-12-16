@@ -78,7 +78,6 @@ static u32 esp32s3_acm_rx_fifo_cnt(struct uart_port *port)
 	return FIELD_GET(USB_SERIAL_JTAG_OUT_EP1_REC_DATA_CNT, status);
 }
 
-/* return TIOCSER_TEMT when transmitter is not busy */
 static unsigned int esp32s3_acm_tx_empty(struct uart_port *port)
 {
 	return esp32s3_acm_tx_fifo_cnt(port) == 0 ? TIOCSER_TEMT : 0;
@@ -263,7 +262,6 @@ static const char *esp32s3_acm_type(struct uart_port *port)
 	return "ESP32S3 ACM";
 }
 
-/* configure/auto-configure the port */
 static void esp32s3_acm_config_port(struct uart_port *port, int flags)
 {
 	if (flags & UART_CONFIG_TYPE)

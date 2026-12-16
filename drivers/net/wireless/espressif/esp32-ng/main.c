@@ -281,9 +281,8 @@ int process_event_esp_bootup(struct esp_adapter *adapter, u8 *evt_buf, u8 len)
 			break;
 		tag_len = *(pos + 1);
 
-		/* tag_len arrives from the firmware and was used both to
-		 * advance pos and to size process_fw_data()'s read, with
-		 * nothing checking it against what is left of the event.
+		/* tag_len comes from the firmware and sizes both the step and
+		 * process_fw_data()'s read
 		 */
 		if (tag_len + 2 > len_left) {
 			esp_err("bootup event tag %x claims %d bytes, %d left\n",
@@ -862,10 +861,8 @@ struct sk_buff *esp_alloc_skb(u32 len)
 		/* Align SKB data pointer */
 		offset = ((unsigned long)skb->data) & (SKB_DATA_ADDR_ALIGNMENT - 1);
 
-		/* Unconditional: the term is zero when the pointer is already
-		 * aligned, which is the usual case, and skipping the reserve
-		 * there left no headroom at all -- forcing process_tx_packet()
-		 * to allocate a second skb and copy every outgoing frame.
+		/* also when aligned: without the headroom process_tx_packet()
+		 * copies every frame into a second skb
 		 */
 		skb_reserve(skb, INTERFACE_HEADER_PADDING - offset);
 	}
