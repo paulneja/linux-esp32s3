@@ -151,8 +151,11 @@ static int ramfs_symlink(struct mnt_idmap *idmap, struct inode *dir,
 			goto out;
 		}
 
-		error = page_symlink(inode, symname, l);
+		inode->i_link = kmemdup(symname, l, GFP_KERNEL);
+		error = inode->i_link ? 0 : -ENOMEM;
 		if (!error) {
+			inode->i_op = &simple_symlink_inode_operations;
+			inode->i_size = l - 1;
 			d_make_persistent(dentry, inode);
 			inode_set_mtime_to_ts(dir,
 					      inode_set_ctime_current(dir));
@@ -211,7 +214,15 @@ static int ramfs_show_options(struct seq_file *m, struct dentry *root)
 	return 0;
 }
 
+static void ramfs_free_inode(struct inode *inode)
+{
+	if (S_ISLNK(inode->i_mode))
+		kfree(inode->i_link);
+	free_inode_nonrcu(inode);
+}
+
 static const struct super_operations ramfs_ops = {
+	.free_inode	= ramfs_free_inode,
 	.statfs		= simple_statfs,
 	.drop_inode	= inode_just_drop,
 	.show_options	= ramfs_show_options,
