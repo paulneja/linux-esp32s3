@@ -29,6 +29,27 @@ that the base is unmodified. Everything after it is ESP32-S3 support:
   context switch between them. Aligned 64 KiB chunks are swapped by
   exchanging entries in the ESP32-S3 cache MMU, which is about 47 times
   faster than copying them, and the rest is copied.
+* Memory that stays usable with no MMU, added for Linux-on-esp32-S3 1.0.
+  User maps and the fork bank's copies live in a ZONE_MOVABLE
+  (`CONFIG_NOMMU_MOVABLECORE_KB`). Small maps go to its top so the long free
+  runs stay together, and a big map with no run long enough is lined up from
+  64 KiB blocks through free cache MMU entries. A map that still finds no room
+  drops the clean cache and the slab and tries once more. On `BASE_SMALL` the
+  netlink, IP ident, TCP metrics, printk and iomap tables start smaller, and
+  cramfs and jffs2 share one inflate workspace.
+* An SD/MMC host driver for the S3 (`esp32s3-sdmmc`) with both slots, its data
+  through internal SRAM the firmware keeps for it or through the FIFO.
+* Loadable modules, run through the instruction bus alias, and `flashmap`, an
+  MTD of scattered flash blocks that runs in place through free cache MMU
+  entries.
+* Drivers for the RTC watchdog, the LEDC PWM, the chip temperature and ADC1,
+  which the firmware reads over the IPC, GPIO pull-ups, pull-downs and drive
+  strength, and devicetree overlays loaded from user space through configfs,
+  which the `hw` command uses to add parts.
+* Fixes for the UART and the USB console, the SPI clock divider, word sizes and
+  chip select, the SSD130x display with no MMU, and emulation of the float
+  loads (`lsi`, `lsiu`, `lsx`) from memory that only takes 32-bit loads.
+* `c6link`, a byte stream to an ESP32-C6 agent over SDIO, as `/dev/c6link`.
 
 To list the ESP32-S3 commits:
 
