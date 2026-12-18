@@ -159,6 +159,9 @@ esp32_spi_prepare_message(struct spi_controller *host, struct spi_message *msg)
 	return 0;
 }
 
+static void esp32_spi_start_transfer(struct esp32_spi *spi);
+static void esp32_spi_wait(struct esp32_spi *spi);
+
 static void esp32_spi_set_cs(struct spi_device *device, bool is_high)
 {
 	struct esp32_spi *spi = spi_controller_get_devdata(device->controller);
@@ -175,6 +178,12 @@ static void esp32_spi_set_cs(struct spi_device *device, bool is_high)
 		cr |= SPI_CK_IDLE_EDGE;
 
 	esp32_spi_write(spi, SPI_MISC_REG, cr);
+	if (is_high) {
+		/* a kept cs only lets go at the end of a transaction: run one with no phases, no clock reaches the part */
+		esp32_spi_write(spi, SPI_USER_REG, 0);
+		esp32_spi_start_transfer(spi);
+		esp32_spi_wait(spi);
+	}
 }
 
 static void esp32_spi_wait_bit(struct esp32_spi *spi, u32 bit)
