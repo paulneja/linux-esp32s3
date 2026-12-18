@@ -1,0 +1,133 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Register definitions for the ESP32-S3 SDHOST controller.
+ *
+ * The controller is a Synopsys DesignWare Mobile Storage Host Controller
+ * (MSHC) with Espressif-specific clocking and a GPIO-matrix-only pin mux.
+ */
+
+#ifndef _ESP32S3_SDMMC_H
+#define _ESP32S3_SDMMC_H
+
+#include <linux/bitfield.h>
+#include <linux/bits.h>
+
+/* Register offsets. */
+#define ESP32S3_SDMMC_CTRL		0x000
+#define ESP32S3_SDMMC_PWREN		0x004
+#define ESP32S3_SDMMC_CLKDIV		0x008
+#define ESP32S3_SDMMC_CLKSRC		0x00c
+#define ESP32S3_SDMMC_CLKENA		0x010
+#define ESP32S3_SDMMC_TMOUT		0x014
+#define ESP32S3_SDMMC_CTYPE		0x018
+#define ESP32S3_SDMMC_BLKSIZ		0x01c
+#define ESP32S3_SDMMC_BYTCNT		0x020
+#define ESP32S3_SDMMC_INTMASK		0x024
+#define ESP32S3_SDMMC_CMDARG		0x028
+#define ESP32S3_SDMMC_CMD		0x02c
+#define ESP32S3_SDMMC_RESP0		0x030
+#define ESP32S3_SDMMC_RESP1		0x034
+#define ESP32S3_SDMMC_RESP2		0x038
+#define ESP32S3_SDMMC_RESP3		0x03c
+#define ESP32S3_SDMMC_RINTSTS		0x044
+#define ESP32S3_SDMMC_STATUS		0x048
+#define ESP32S3_SDMMC_FIFOTH		0x04c
+#define ESP32S3_SDMMC_DATA		0x200
+#define ESP32S3_SDMMC_CLOCK		0x800
+
+/* CTRL */
+#define SDMMC_CTRL_CNTLRRESET		BIT(0)
+#define SDMMC_CTRL_FIFORESET		BIT(1)
+#define SDMMC_CTRL_DMARESET		BIT(2)
+#define SDMMC_CTRL_INT_ENABLE		BIT(4)
+#define SDMMC_CTRL_DMA_ENABLE		BIT(5)
+
+/* CTYPE: one bit per card, bit 0 is card 0. */
+#define SDMMC_CTYPE_4BIT		BIT(0)
+
+/* CLKENA */
+#define SDMMC_CLKENA_ENABLE		BIT(0)
+#define SDMMC_CLKENA_LOWPOWER		BIT(16)
+
+/* TMOUT */
+#define SDMMC_TMOUT_RESP		GENMASK(7, 0)
+#define SDMMC_TMOUT_DATA		GENMASK(31, 8)
+
+/* RINTSTS bits (also the INTMASK bits). */
+#define SDMMC_INT_CD			BIT(0)
+#define SDMMC_INT_RE			BIT(1)
+#define SDMMC_INT_CDONE			BIT(2)
+#define SDMMC_INT_DTO			BIT(3)
+#define SDMMC_INT_TXDR			BIT(4)
+#define SDMMC_INT_RXDR			BIT(5)
+#define SDMMC_INT_RCRC			BIT(6)
+#define SDMMC_INT_DCRC			BIT(7)
+#define SDMMC_INT_RTO			BIT(8)
+#define SDMMC_INT_DRTO			BIT(9)
+#define SDMMC_INT_HTO			BIT(10)
+#define SDMMC_INT_FRUN			BIT(11)
+#define SDMMC_INT_HLE			BIT(12)
+#define SDMMC_INT_SBE			BIT(13)
+#define SDMMC_INT_ACD			BIT(14)
+#define SDMMC_INT_EBE			BIT(15)
+
+/* STATUS */
+#define SDMMC_STATUS_FIFO_RX_WMARK	BIT(0)
+#define SDMMC_STATUS_FIFO_TX_WMARK	BIT(1)
+#define SDMMC_STATUS_FIFOEMPTY		BIT(2)
+#define SDMMC_STATUS_FIFOFULL		BIT(3)
+#define SDMMC_STATUS_BUSY		BIT(9)
+#define SDMMC_STATUS_FIFOCOUNT		GENMASK(29, 17)
+
+/* FIFOTH */
+#define SDMMC_FIFOTH_TX			GENMASK(11, 0)
+#define SDMMC_FIFOTH_RX			GENMASK(27, 16)
+#define SDMMC_FIFOTH_DMA_MTS		GENMASK(30, 28)
+
+/* CMD */
+#define SDMMC_CMD_RESP_EXP		BIT(6)
+#define SDMMC_CMD_RESP_LONG		BIT(7)
+#define SDMMC_CMD_RESP_CRC		BIT(8)
+#define SDMMC_CMD_DAT_EXP		BIT(9)
+#define SDMMC_CMD_DAT_WR		BIT(10)
+#define SDMMC_CMD_SEND_AUTO_STOP	BIT(12)
+#define SDMMC_CMD_PRV_DAT_WAIT		BIT(13)
+#define SDMMC_CMD_STOP			BIT(14)
+#define SDMMC_CMD_SEND_INIT		BIT(15)
+#define SDMMC_CMD_UPD_CLK		BIT(21)
+#define SDMMC_CMD_USE_HOLD_REG		BIT(29)
+#define SDMMC_CMD_START			BIT(31)
+
+/* CLOCK (first stage clock divider, 160 MHz / N). */
+#define SDMMC_CLOCK_PHASE_DOUT		GENMASK(2, 0)
+#define SDMMC_CLOCK_PHASE_DIN		GENMASK(5, 3)
+#define SDMMC_CLOCK_PHASE_CORE		GENMASK(8, 6)
+#define SDMMC_CLOCK_DIV_H		GENMASK(12, 9)
+#define SDMMC_CLOCK_DIV_L		GENMASK(16, 13)
+#define SDMMC_CLOCK_DIV_N		GENMASK(20, 17)
+#define SDMMC_CLOCK_CLK_SEL		BIT(23)
+
+/* GPIO matrix / IO mux. */
+#define SDMMC_GPIO_BASE			0x60004000
+#define SDMMC_GPIO_IN_BASE		0x154
+#define SDMMC_GPIO_OUT_BASE		0x554
+#define SDMMC_GPIO_IN_SEL		BIT(7)
+#define SDMMC_GPIO_CLK_OUT		172
+#define SDMMC_GPIO_CMD_IN		178
+#define SDMMC_GPIO_CMD_OUT		178
+#define SDMMC_GPIO_DATA0_IN		180
+#define SDMMC_GPIO_DATA0_OUT		180
+#define SDMMC_GPIO_DATA1_IN		181
+#define SDMMC_GPIO_DATA1_OUT		181
+#define SDMMC_GPIO_DATA2_IN		182
+#define SDMMC_GPIO_DATA2_OUT		182
+#define SDMMC_GPIO_DATA3_IN		183
+#define SDMMC_GPIO_DATA3_OUT		183
+
+/* SYSTEM peripheral clock/reset gates. */
+#define SDMMC_SYSTEM_BASE		0x600c0000
+#define SDMMC_SYSTEM_PERIP_CLK_EN1	0x01c
+#define SDMMC_SYSTEM_PERIP_RST_EN1	0x024
+#define SDMMC_SYSTEM_SDIO_HOST		BIT(7)
+
+#endif /* _ESP32S3_SDMMC_H */
