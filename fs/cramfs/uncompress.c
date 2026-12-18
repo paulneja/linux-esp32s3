@@ -23,10 +23,42 @@
 #include <linux/vmalloc.h>
 #include <linux/gfp.h>
 #include <linux/zlib.h>
+#include <linux/mutex.h>
 #include "internal.h"
+
+#define CRAMFS_ZLIB_SHARED (IS_BUILTIN(CONFIG_CRAMFS) && IS_BUILTIN(CONFIG_JFFS2_FS) && IS_ENABLED(CONFIG_JFFS2_ZLIB))
 
 static z_stream stream;
 static int initialized;
+static DEFINE_MUTEX(zlib_mutex);
+
+static void *workspace_alloc(void)
+{
+#ifdef CONFIG_MMU
+	return vmalloc(zlib_inflate_workspacesize());
+#else
+	/* vmalloc is kmalloc here, 42 KB would take a 64 KB block */
+	return alloc_pages_exact(zlib_inflate_workspacesize(), GFP_KERNEL);
+#endif
+}
+
+#if CRAMFS_ZLIB_SHARED
+/* jffs2 inflates in the same workspace: one 44 KB block instead of two */
+void *cramfs_zlib_lock(void)
+{
+	mutex_lock(&zlib_mutex);
+	if (!stream.workspace)
+		stream.workspace = workspace_alloc();
+	if (!stream.workspace)
+		mutex_unlock(&zlib_mutex);
+	return stream.workspace;
+}
+
+void cramfs_zlib_unlock(void)
+{
+	mutex_unlock(&zlib_mutex);
+}
+#endif
 
 /* Returns length of decompressed data. */
 int cramfs_uncompress_block(void *dst, int dstlen, void *src, int srclen)
@@ -39,14 +71,11 @@ int cramfs_uncompress_block(void *dst, int dstlen, void *src, int srclen)
 	stream.next_out = dst;
 	stream.avail_out = dstlen;
 
-	err = zlib_inflateReset(&stream);
-	if (err != Z_OK) {
-		pr_err("zlib_inflateReset error %d\n", err);
-		zlib_inflateEnd(&stream);
-		zlib_inflateInit(&stream);
-	}
-
-	err = zlib_inflate(&stream, Z_FINISH);
+	mutex_lock(&zlib_mutex);
+	err = zlib_inflateInit(&stream);
+	if (err == Z_OK)
+		err = zlib_inflate(&stream, Z_FINISH);
+	mutex_unlock(&zlib_mutex);
 	if (err != Z_STREAM_END)
 		goto err;
 	return stream.total_out;
@@ -59,32 +88,30 @@ err:
 
 int cramfs_uncompress_init(void)
 {
-	if (!initialized++) {
-#ifdef CONFIG_MMU
-		stream.workspace = vmalloc(zlib_inflate_workspacesize());
-#else
-		/* vmalloc is kmalloc here, 42 KB would take a 64 KB block */
-		stream.workspace = alloc_pages_exact(zlib_inflate_workspacesize(), GFP_KERNEL);
-#endif
+	int err = 0;
+
+	mutex_lock(&zlib_mutex);
+	if (!initialized++ && !stream.workspace) {
+		stream.workspace = workspace_alloc();
 		if (!stream.workspace) {
 			initialized = 0;
-			return -ENOMEM;
+			err = -ENOMEM;
 		}
-		stream.next_in = NULL;
-		stream.avail_in = 0;
-		zlib_inflateInit(&stream);
 	}
-	return 0;
+	mutex_unlock(&zlib_mutex);
+	return err;
 }
 
 void cramfs_uncompress_exit(void)
 {
-	if (!--initialized) {
-		zlib_inflateEnd(&stream);
+	mutex_lock(&zlib_mutex);
+	if (!--initialized && !CRAMFS_ZLIB_SHARED) {
 #ifdef CONFIG_MMU
 		vfree(stream.workspace);
 #else
 		free_pages_exact(stream.workspace, zlib_inflate_workspacesize());
 #endif
+		stream.workspace = NULL;
 	}
+	mutex_unlock(&zlib_mutex);
 }

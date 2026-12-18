@@ -40,6 +40,14 @@ static z_stream inf_strm, def_strm;
 #include <linux/init.h>
 #include <linux/mutex.h>
 
+#if IS_BUILTIN(CONFIG_CRAMFS) && IS_BUILTIN(CONFIG_JFFS2_FS)
+#define INFLATE_SHARED 1
+void *cramfs_zlib_lock(void);
+void cramfs_zlib_unlock(void);
+#else
+#define INFLATE_SHARED 0
+#endif
+
 static int __init alloc_workspaces(void)
 {
 	/*
@@ -55,6 +63,8 @@ static int __init alloc_workspaces(void)
 	jffs2_dbg(1, "Allocated %d bytes for deflate workspace\n",
 		  zlib_deflate_workspacesize(MAX_WBITS, MAX_MEM_LEVEL));
 #endif
+	if (INFLATE_SHARED)
+		return 0;
 #ifdef CONFIG_MMU
 	inf_strm.workspace = vmalloc(zlib_inflate_workspacesize());
 #else
@@ -77,6 +87,8 @@ static void free_workspaces(void)
 #ifndef CONFIG_JFFS2_CMODE_NONE
 	vfree(def_strm.workspace);
 #endif
+	if (INFLATE_SHARED)
+		return;
 #ifdef CONFIG_MMU
 	vfree(inf_strm.workspace);
 #else
@@ -168,7 +180,13 @@ static int jffs2_zlib_decompress(unsigned char *data_in,
 	int ret;
 	int wbits = MAX_WBITS;
 
-	mutex_lock(&inflate_mutex);
+	if (INFLATE_SHARED) {
+		inf_strm.workspace = cramfs_zlib_lock();
+		if (!inf_strm.workspace)
+			return 1;
+	} else {
+		mutex_lock(&inflate_mutex);
+	}
 
 	inf_strm.next_in = data_in;
 	inf_strm.avail_in = srclen;
@@ -196,8 +214,8 @@ static int jffs2_zlib_decompress(unsigned char *data_in,
 
 	if (Z_OK != zlib_inflateInit2(&inf_strm, wbits)) {
 		pr_warn("inflateInit failed\n");
-		mutex_unlock(&inflate_mutex);
-		return 1;
+		ret = 1;
+		goto unlock;
 	}
 
 	while((ret = zlib_inflate(&inf_strm, Z_FINISH)) == Z_OK)
@@ -206,8 +224,13 @@ static int jffs2_zlib_decompress(unsigned char *data_in,
 		pr_notice("inflate returned %d\n", ret);
 	}
 	zlib_inflateEnd(&inf_strm);
-	mutex_unlock(&inflate_mutex);
-	return 0;
+	ret = 0;
+unlock:
+	if (INFLATE_SHARED)
+		cramfs_zlib_unlock();
+	else
+		mutex_unlock(&inflate_mutex);
+	return ret ? 1 : 0;
 }
 
 static struct jffs2_compressor jffs2_zlib_comp = {
