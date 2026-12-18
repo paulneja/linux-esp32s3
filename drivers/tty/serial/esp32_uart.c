@@ -13,8 +13,10 @@
 #include <linux/property.h>
 #include <linux/reset.h>
 #include <linux/serial_core.h>
+#include <linux/serial_esp32.h>
 #include <linux/slab.h>
 #include <linux/tty_flip.h>
+#include <asm/timex.h>
 #include <asm/serial.h>
 
 #define DRIVER_NAME	"esp32-uart"
@@ -31,7 +33,9 @@
 #define UART_INT_CLR_REG		0x10
 #define UART_RXFIFO_FULL_INT			BIT(0)
 #define UART_TXFIFO_EMPTY_INT			BIT(1)
+#define UART_RXFIFO_OVF_INT			BIT(4)
 #define UART_BRK_DET_INT			BIT(7)
+#define UART_RXFIFO_TOUT_INT			BIT(8)
 #define UART_CLKDIV_REG			0x14
 #define ESP32_UART_CLKDIV			GENMASK(19, 0)
 #define ESP32S3_UART_CLKDIV			GENMASK(11, 0)
@@ -57,6 +61,7 @@
 #define UART_STOP_BIT_NUM			GENMASK(5, 4)
 #define UART_STOP_BIT_NUM_1			1
 #define UART_STOP_BIT_NUM_2			3
+#define UART_RXFIFO_RST				BIT(17)
 #define UART_SW_RTS				BIT(6)
 #define UART_SW_DTR				BIT(7)
 #define UART_LOOPBACK				BIT(14)
@@ -69,6 +74,17 @@
 #define ESP32S3_UART_TXFIFO_EMPTY_THRHD_SHIFT	10
 #define ESP32_UART_RX_FLOW_EN			BIT(23)
 #define ESP32S3_UART_RX_FLOW_EN			BIT(22)
+#define ESP32S3_UART_RX_TOUT_EN			BIT(23)
+#define ESP32S3_UART_MEM_CONF_REG	0x60
+#define ESP32S3_UART_RX_TOUT_THRHD		GENMASK(26, 17)
+/*
+ * The S3 interrupts once 32 bytes wait, or when the line stays quiet for
+ * two bytes' time with fewer: 95 bytes of FIFO are left for the interrupt
+ * latency, 300 us at 3 Mbaud, where one interrupt a byte lost bytes from
+ * 921600 up.
+ */
+#define ESP32S3_UART_RX_THRHD			32
+#define ESP32S3_UART_RX_TOUT_BITS		20
 #define ESP32S3_UART_CLK_CONF_REG	0x78
 #define ESP32S3_UART_SCLK_DIV_B			GENMASK(5, 0)
 #define ESP32S3_UART_SCLK_DIV_A			GENMASK(11, 6)
@@ -103,6 +119,7 @@ struct esp32_uart_variant {
 	u32 rx_flow_en;
 	const char *type;
 	bool has_clkconf;
+	bool has_rx_tout;
 };
 
 static const struct esp32_uart_variant esp32_variant = {
@@ -122,6 +139,7 @@ static const struct esp32_uart_variant esp32s3_variant = {
 	.rx_flow_en = ESP32S3_UART_RX_FLOW_EN,
 	.type = "ESP32S3 UART",
 	.has_clkconf = true,
+	.has_rx_tout = true,
 };
 
 static const struct of_device_id esp32_uart_dt_ids[] = {
@@ -137,10 +155,45 @@ MODULE_DEVICE_TABLE(of, esp32_uart_dt_ids);
 
 static struct esp32_port *esp32_uart_ports[UART_NR];
 
+/*
+ * The console's input while a flash operation keeps interrupts off: the FIFO
+ * fills in 11 ms at 115200 and a 64 KiB erase takes up to 160 ms. In IRAM
+ * because the flash cache, and PSRAM behind it, is off while it fills.
+ */
+struct esp32_uart_stash esp32_uart_stash __section(".xiptext") __aligned(4);
+EXPORT_SYMBOL_GPL(esp32_uart_stash);
+static struct uart_port *esp32_uart_stash_port;
+
 static const struct esp32_uart_variant *port_variant(struct uart_port *port)
 {
 	return port->private_data;
 }
+
+/* with interrupts still off, so nothing the FIFO took after it goes first */
+void esp32_uart_stash_push(void)
+{
+	struct esp32_uart_stash *s = &esp32_uart_stash;
+	struct uart_port *port = esp32_uart_stash_port;
+	u32 i, n = READ_ONCE(s->len);
+
+	if (!n)
+		return;
+	WRITE_ONCE(s->len, 0);
+	if (!port)
+		return;
+	spin_lock(&port->lock);
+	for (i = 0; i < n; i++) {
+		u8 c = READ_ONCE(s->buf[i / 4]) >> (i % 4 * 8);
+
+		if (uart_handle_sysrq_char(port, c))
+			continue;
+		tty_insert_flip_char(&port->state->port, c, TTY_NORMAL);
+		++port->icount.rx;
+	}
+	spin_unlock(&port->lock);
+	tty_flip_buffer_push(&port->state->port);
+}
+EXPORT_SYMBOL_GPL(esp32_uart_stash_push);
 
 static void esp32_uart_write(struct uart_port *port, unsigned long reg, u32 v)
 {
@@ -217,13 +270,14 @@ static void esp32_uart_rxint(struct uart_port *port)
 	struct tty_port *tty_port = &port->state->port;
 	u32 rx_fifo_cnt = esp32_uart_rx_fifo_cnt(port);
 	unsigned long flags;
-	u32 i;
+	u32 i, more = 4;
 
 	if (!rx_fifo_cnt)
 		return;
 
 	spin_lock_irqsave(&port->lock, flags);
 
+again:
 	for (i = 0; i < rx_fifo_cnt; ++i) {
 		u32 rx = esp32_uart_read(port, UART_FIFO_REG);
 
@@ -239,6 +293,10 @@ static void esp32_uart_rxint(struct uart_port *port)
 			++port->icount.rx;
 		}
 	}
+	/* what came in while the FIFO was read, at high speed there is some */
+	rx_fifo_cnt = esp32_uart_rx_fifo_cnt(port);
+	if (rx_fifo_cnt && --more)
+		goto again;
 	spin_unlock_irqrestore(&port->lock, flags);
 
 	tty_flip_buffer_push(tty_port);
@@ -251,11 +309,15 @@ static void esp32_uart_put_char(struct uart_port *port, u8 c)
 
 static void esp32_uart_put_char_sync(struct uart_port *port, u8 c)
 {
-	unsigned long timeout = jiffies + HZ;
+	/* the console writes with interrupts off, so jiffies stand still:
+	 * cycles, and ccount_freq is still 0 before time_init()
+	 */
+	u32 second = ccount_freq ?: 240000000;
+	u32 start = get_ccount();
 
 	while (esp32_uart_tx_fifo_cnt(port) >= ESP32_UART_TX_FIFO_SIZE) {
-		if (time_after(jiffies, timeout)) {
-			dev_warn(port->dev, "timeout waiting for TX FIFO\n");
+		if (get_ccount() - start > second) {
+			dev_warn_once(port->dev, "timeout waiting for TX FIFO\n");
 			return;
 		}
 		cpu_relax();
@@ -297,7 +359,20 @@ static irqreturn_t esp32_uart_int(int irq, void *dev_id)
 
 	status = esp32_uart_read(port, UART_INT_ST_REG);
 
-	if (status & (UART_RXFIFO_FULL_INT | UART_BRK_DET_INT))
+	if (status & UART_RXFIFO_OVF_INT) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&port->lock, flags);
+		++port->icount.overrun;
+		tty_insert_flip_char(&port->state->port, 0, TTY_OVERRUN);
+		/* as ESP-IDF does: after an overflow the FIFO is not trusted */
+		esp32_uart_write(port, UART_CONF0_REG,
+				 esp32_uart_read(port, UART_CONF0_REG) | UART_RXFIFO_RST);
+		esp32_uart_write(port, UART_CONF0_REG,
+				 esp32_uart_read(port, UART_CONF0_REG) & ~UART_RXFIFO_RST);
+		spin_unlock_irqrestore(&port->lock, flags);
+	}
+	if (status & (UART_RXFIFO_FULL_INT | UART_RXFIFO_TOUT_INT | UART_BRK_DET_INT))
 		esp32_uart_rxint(port);
 	if (status & UART_TXFIFO_EMPTY_INT)
 		esp32_uart_txint(port);
@@ -317,12 +392,13 @@ static void esp32_uart_stop_rx(struct uart_port *port)
 	u32 int_ena;
 
 	int_ena = esp32_uart_read(port, UART_INT_ENA_REG);
-	int_ena &= ~UART_RXFIFO_FULL_INT;
+	int_ena &= ~(UART_RXFIFO_FULL_INT | UART_RXFIFO_TOUT_INT);
 	esp32_uart_write(port, UART_INT_ENA_REG, int_ena);
 }
 
 static int esp32_uart_startup(struct uart_port *port)
 {
+	u32 rx_ints = UART_RXFIFO_FULL_INT | UART_BRK_DET_INT | UART_RXFIFO_OVF_INT;
 	int ret = 0;
 	unsigned long flags;
 	struct esp32_port *sport = container_of(port, struct esp32_port, port);
@@ -341,12 +417,32 @@ static int esp32_uart_startup(struct uart_port *port)
 	if (port_variant(port)->has_clkconf)
 		esp32_uart_write(port, ESP32S3_UART_CLK_CONF_REG,
 				 ESP32S3_UART_CLK_CONF_DEFAULT);
-	esp32_uart_write(port, UART_CONF1_REG,
-			 (1 << UART_RXFIFO_FULL_THRHD_SHIFT) |
-			 (1 << port_variant(port)->txfifo_empty_thrhd_shift));
-	esp32_uart_write(port, UART_INT_CLR_REG, UART_RXFIFO_FULL_INT | UART_BRK_DET_INT);
-	esp32_uart_write(port, UART_INT_ENA_REG, UART_RXFIFO_FULL_INT | UART_BRK_DET_INT);
+	/* the console keeps a byte per interrupt, what QEMU's UART and early boot know */
+	if (port_variant(port)->has_rx_tout && !uart_console(port)) {
+		u32 mem = esp32_uart_read(port, ESP32S3_UART_MEM_CONF_REG);
+
+		mem &= ~ESP32S3_UART_RX_TOUT_THRHD;
+		mem |= FIELD_PREP(ESP32S3_UART_RX_TOUT_THRHD, ESP32S3_UART_RX_TOUT_BITS);
+		esp32_uart_write(port, ESP32S3_UART_MEM_CONF_REG, mem);
+		esp32_uart_write(port, UART_CONF1_REG,
+				 (ESP32S3_UART_RX_THRHD << UART_RXFIFO_FULL_THRHD_SHIFT) |
+				 (1 << port_variant(port)->txfifo_empty_thrhd_shift) |
+				 ESP32S3_UART_RX_TOUT_EN);
+		rx_ints |= UART_RXFIFO_TOUT_INT;
+	} else {
+		esp32_uart_write(port, UART_CONF1_REG,
+				 (1 << UART_RXFIFO_FULL_THRHD_SHIFT) |
+				 (1 << port_variant(port)->txfifo_empty_thrhd_shift));
+	}
+	esp32_uart_write(port, UART_INT_CLR_REG, rx_ints);
+	esp32_uart_write(port, UART_INT_ENA_REG, rx_ints);
 	spin_unlock_irqrestore(&port->lock, flags);
+
+	if (uart_console(port) && !READ_ONCE(esp32_uart_stash.base)) {
+		esp32_uart_stash_port = port;
+		WRITE_ONCE(esp32_uart_stash.cnt_mask, port_variant(port)->rxfifo_cnt_mask);
+		WRITE_ONCE(esp32_uart_stash.base, (u32)port->membase);
+	}
 
 	return ret;
 }
@@ -355,6 +451,8 @@ static void esp32_uart_shutdown(struct uart_port *port)
 {
 	struct esp32_port *sport = container_of(port, struct esp32_port, port);
 
+	if (esp32_uart_stash_port == port)
+		WRITE_ONCE(esp32_uart_stash.base, 0);
 	esp32_uart_write(port, UART_INT_ENA_REG, 0);
 	free_irq(port->irq, port);
 	clk_disable_unprepare(sport->clk);
@@ -495,7 +593,6 @@ static int esp32_uart_poll_get_char(struct uart_port *port)
 		return esp32_uart_read(port, UART_FIFO_REG);
 	else
 		return NO_POLL_CHAR;
-
 }
 #endif
 
@@ -745,7 +842,6 @@ static void esp32_uart_remove(struct platform_device *pdev)
 
 	uart_remove_one_port(&esp32_uart_reg, port);
 }
-
 
 static struct platform_driver esp32_uart_driver = {
 	.probe		= esp32_uart_probe,

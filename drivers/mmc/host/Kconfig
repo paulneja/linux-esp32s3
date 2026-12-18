@@ -801,6 +801,14 @@ config MMC_CAVIUM_THUNDERX
 	  or builtin eMMC chip say Y or M here. If built as a module
 	  the module will be called thunderx_mmc.ko.
 
+config MMC_ESP32S3
+	tristate "ESP32-S3 SD/MMC host"
+	depends on OF && (XTENSA || COMPILE_TEST)
+	help
+	  The ESP32-S3's SD/MMC controller, both slots. Data goes through
+	  a buffer in internal SRAM given as the node's second reg, or
+	  through the FIFO by the CPU without one.
+
 config MMC_DW
 	tristate "Synopsys DesignWare Memory Card Interface"
 	depends on ARC || ARM || ARM64 || MIPS || RISCV || CSKY || COMPILE_TEST

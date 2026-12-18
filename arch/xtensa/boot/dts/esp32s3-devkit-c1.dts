@@ -11,7 +11,7 @@
 		reg = <0x3d800000 0x00800000>;
 	};
 
-	i2c0 {
+	i2c0: i2c0 {
 		#address-cells = <1>;
 		#size-cells = <0>;
 		compatible = "i2c-gpio";
@@ -46,6 +46,14 @@
 	};
 };
 
+&gpio_in_mux {
+	status = "ok";
+};
+
+&gpio_out_mux {
+	status = "ok";
+};
+
 &gpio0 {
 	status = "ok";
 };
@@ -59,15 +67,14 @@
 &spi2 {
 	pinctrl-0 = <&spi2_pins>;
 	pinctrl-names = "default";
-	status = "ok";
-
-	mmc_spi@0 {
-		compatible = "mmc-spi-slot";
-		reg = <0>;
-	};
+	status = "disabled";
 };
 
 &acm {
+	status = "ok";
+};
+
+&ledc {
 	status = "ok";
 };
 

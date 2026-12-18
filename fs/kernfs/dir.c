@@ -15,6 +15,8 @@
 #include <linux/security.h>
 #include <linux/hash.h>
 #include <linux/ns_common.h>
+#include <linux/magic.h>
+#include <linux/moduleparam.h>
 
 #include "kernfs-internal.h"
 
@@ -1241,7 +1243,24 @@ out_bad:
 	return 0;
 }
 
+#ifdef MODULE_PARAM_PREFIX
+#undef MODULE_PARAM_PREFIX
+#endif
+#define MODULE_PARAM_PREFIX "kernfs."
+
+static bool sysfs_drop_dentries;
+module_param(sysfs_drop_dentries, bool, 0644);
+MODULE_PARM_DESC(sysfs_drop_dentries,
+		 "Discard unused sysfs dentries immediately");
+
+static int kernfs_dop_delete(const struct dentry *dentry)
+{
+	return READ_ONCE(sysfs_drop_dentries) &&
+	       dentry->d_sb->s_magic == SYSFS_MAGIC;
+}
+
 const struct dentry_operations kernfs_dops = {
+	.d_delete	= kernfs_dop_delete,
 	.d_revalidate	= kernfs_dop_revalidate,
 };
 

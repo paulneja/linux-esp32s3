@@ -17,6 +17,10 @@
  */
 #include <linux/uaccess.h>
 #include <asm/syscall.h>
+#include <asm/cacheflush.h>
+#ifdef CONFIG_XTENSA_PLATFORM_ESP32
+#include <platform/cache.h>
+#endif
 #include <linux/linkage.h>
 #include <linux/stringify.h>
 #include <linux/errno.h>
@@ -45,6 +49,36 @@ asmlinkage long xtensa_shmat(int shmid, char __user *shmaddr, int shmflg)
 	if (err)
 		return err;
 	return (long)ret;
+}
+
+/*
+ * cacheflush(addr, len): code the caller wrote at [addr, addr + len) can
+ * run. On the ESP32-S3 an executable map is handed out at its address on
+ * the code bus, 0x06000000 above the data bus one it is written through;
+ * either address works here.
+ */
+SYSCALL_DEFINE2(cacheflush, unsigned long, addr, unsigned long, len)
+{
+	struct mm_struct *mm = current->mm;
+	struct vm_area_struct *vma;
+	unsigned long start = addr;
+
+	if (!len)
+		return 0;
+#ifdef CONFIG_XTENSA_PLATFORM_ESP32
+	start = esp32_dbus_addr(addr);
+#endif
+	if (start + len < start)
+		return -EINVAL;
+	mmap_read_lock(mm);
+	vma = find_vma(mm, start);
+	if (!vma || start < vma->vm_start || start + len > vma->vm_end) {
+		mmap_read_unlock(mm);
+		return -EFAULT;
+	}
+	mmap_read_unlock(mm);
+	flush_icache_user_range(start, start + len);
+	return 0;
 }
 
 asmlinkage long xtensa_fadvise64_64(int fd, int advice,

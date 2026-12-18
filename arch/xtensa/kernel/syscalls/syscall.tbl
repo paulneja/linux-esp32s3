@@ -9,7 +9,7 @@
 #
 0	common	spill				sys_ni_syscall
 1	common	xtensa				sys_ni_syscall
-2	common	available4			sys_ni_syscall
+2	common	cacheflush			sys_cacheflush
 3	common	available5			sys_ni_syscall
 4	common	available6			sys_ni_syscall
 5	common	available7			sys_ni_syscall

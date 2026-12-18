@@ -74,6 +74,7 @@
 #define HWORD_START	16
 #define	INSN_OP0	28
 #define	INSN_T		24
+#define	INSN_S		20
 #define	INSN_OP1	16
 
 .macro __ssa8r	r;		ssa8l	\r;		.endm
@@ -87,6 +88,7 @@
 #define HWORD_START	0
 #define	INSN_OP0	0
 #define	INSN_T		4
+#define	INSN_S		8
 #define	INSN_OP1	12
 
 .macro __ssa8r	r;		ssa8b	\r;		.endm
@@ -136,6 +138,8 @@
 #define OP0_L32I_N	0x8		/* load immediate narrow */
 #define OP0_S32I_N	0x9		/* store immediate narrow */
 #define OP0_LSAI	0x2		/* load/store */
+#define OP0_LSCI	0x3		/* FP load/store */
+#define OP1_LSIU	0x8		/* FP load, update the base */
 #define OP1_SI_MASK	0x4		/* OP1 bit set for stores */
 #define OP1_SI_BIT	2		/* OP1 bit number for stores */
 
@@ -164,6 +168,50 @@
  */
 
 	.literal_position
+
+	.macro load_required_words op0, user=0
+#if !XCHAL_HAVE_BE
+#if XCHAL_HAVE_DENSITY
+	_beqi	\op0, OP0_L32I_N, .Lrequired_word\@
+#endif
+	extui	a5, a4, INSN_OP1, 4
+	_beqz	a5, .Lrequired_single\@
+	_beqi	a5, OP1_L16UI, .Lrequired_half\@
+	addi	a6, a5, -OP1_L16SI
+	_beqz	a6, .Lrequired_half\@
+	beqi	a5, OP1_L32I, .Lrequired_word\@
+	j	.Linvalid_instruction
+.Lrequired_word\@:
+	extui	a5, a8, 0, 2
+	_beqz	a5, .Lrequired_single\@
+	j	.Lrequired_pair\@
+.Lrequired_half\@:
+	extui	a5, a8, 0, 2
+	bnei	a5, 3, .Lrequired_single\@
+.Lrequired_pair\@:
+#endif
+	.if \user
+	addi	a3, a3, 8
+	l32e	a5, a3, -8
+	l32e	a6, a3, -4
+	.else
+	l32i	a5, a3, 0
+	l32i	a6, a3, 4
+	.endif
+#if !XCHAL_HAVE_BE
+	j	.Lrequired_done\@
+.Lrequired_single\@:
+	.if \user
+	addi	a3, a3, 8
+	l32e	a5, a3, -8
+	.else
+	l32i	a5, a3, 0
+	.endif
+	movi	a6, 0
+.Lrequired_done\@:
+#endif
+	.endm
+
 #ifdef CONFIG_XTENSA_LOAD_STORE
 ENTRY(fast_load_store)
 
@@ -175,6 +223,12 @@ ENTRY(fast_load_store)
 
 #if XCHAL_HAVE_DENSITY
 	_beqi	a0, OP0_L32I_N, 1f	# L32I.N, jump
+#endif
+#if XCHAL_HAVE_FP
+	beqi	a0, OP0_LSCI, .Lload_fp
+#if !XCHAL_HAVE_BE
+	beqz	a0, .Lload_fpx
+#endif
 #endif
 	bnei	a0, OP0_LSAI, .Linvalid_instruction
 	/* 'store indicator bit' set, jump */
@@ -194,20 +248,19 @@ ENTRY(fast_load_store)
 	access_ok a3, a5, a6, a2, .Linvalid_instruction
 1:
 #endif
-	l32i	a5, a3, 0
-	l32i	a6, a3, 4
+	load_required_words a0
 	__src_b	a3, a5, a6		# a3 has the data word
 
 #if XCHAL_HAVE_DENSITY
 	addi	a7, a7, 2		# increment PC (assume 16-bit insn)
-	_beqi	a0, OP0_L32I_N, .Lload_w# l32i.n: jump
+	beqi	a0, OP0_L32I_N, .Lload_w# l32i.n: jump
 	addi	a7, a7, 1
 #else
 	addi	a7, a7, 3
 #endif
 
 	extui	a5, a4, INSN_OP1, 4
-	_beqi	a5, OP1_L32I, .Lload_w
+	beqi	a5, OP1_L32I, .Lload_w
 	bnei	a5, OP1_L8UI, .Lload16
 	extui	a3, a3, 0, 8
 	j	.Lload_w
@@ -264,12 +317,9 @@ ENTRY(fast_unaligned)
 
 	__ssa8	a8
 #ifdef UNALIGNED_USER_EXCEPTION
-	addi	a3, a3, 8
-	l32e	a5, a3, -8
-	l32e	a6, a3, -4
+	load_required_words a5, 1
 #else
-	l32i	a5, a3, 0
-	l32i	a6, a3, 4
+	load_required_words a5
 #endif
 	__src_b	a3, a5, a6		# a3 has the data word
 
@@ -352,6 +402,70 @@ ENTRY(fast_unaligned)
 	/* We cannot handle this exception. */
 
 	.extern _kernel_exception
+#if XCHAL_HAVE_FP
+	/*
+	 * lsi/lsiu from where only 32-bit loads go (code run in place): the
+	 * word goes to FP register t, and for lsiu the address to AR s.
+	 */
+.Lload_fp:
+	extui	a5, a4, INSN_OP1, 4
+	beqz	a5, 1f
+	bnei	a5, OP1_LSIU, .Linvalid_instruction
+1:	bbsi.l	a8, 0, .Linvalid_instruction
+	bbsi.l	a8, 1, .Linvalid_instruction
+	l32i	a3, a8, 0
+	addi	a7, a7, 3
+	extui	a6, a4, INSN_T, 4
+	movi	a0, .Lwfr_table
+	addx8	a6, a6, a0
+	jx	a6
+
+	.align	8
+.Lwfr_table:
+	wfr	f0, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f1, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f2, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f3, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f4, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f5, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f6, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f7, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f8, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f9, a3;		_j .Lload_fp_base;	.align 8
+	wfr	f10, a3;	_j .Lload_fp_base;	.align 8
+	wfr	f11, a3;	_j .Lload_fp_base;	.align 8
+	wfr	f12, a3;	_j .Lload_fp_base;	.align 8
+	wfr	f13, a3;	_j .Lload_fp_base;	.align 8
+	wfr	f14, a3;	_j .Lload_fp_base;	.align 8
+	wfr	f15, a3;	_j .Lload_fp_base;	.align 8
+
+#if !XCHAL_HAVE_BE
+	/* lsx/lsxu: QRST op1 8, op2 0 or 1, FP register r, lsxu writes the address to AR s */
+.Lload_fpx:
+	extui	a5, a4, 16, 4
+	bnei	a5, 8, .Linvalid_instruction
+	extui	a5, a4, 20, 4
+	bgeui	a5, 2, .Linvalid_instruction
+	bbsi.l	a8, 0, .Linvalid_instruction
+	bbsi.l	a8, 1, .Linvalid_instruction
+	l32i	a3, a8, 0
+	addi	a7, a7, 3
+	extui	a6, a4, INSN_OP1, 4
+	movi	a0, .Lwfr_table
+	addx8	a6, a6, a0
+	jx	a6
+#endif
+
+	/* a5 non-zero: the update form, the address goes to AR s */
+.Lload_fp_base:
+	beqz	a5, .Lexit
+	mov	a3, a8
+	extui	a4, a4, INSN_S, 4
+	movi	a5, .Lload_table
+	addx8	a4, a4, a5
+	jx	a4
+#endif
+
 .Linvalid_instruction:
 
 	movi	a4, 0

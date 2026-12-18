@@ -694,6 +694,22 @@ struct alloc_context {
  * page cannot be allocated or merged in parallel. Alternatively, it must
  * handle invalid values gracefully, and use buddy_order_unsafe() below.
  */
+#ifndef CONFIG_MMU
+unsigned long nommu_largest_free_run(void);
+void *nommu_alloc_run(unsigned long nr, gfp_t gfp);
+void *nommu_alloc_top(unsigned long nr, gfp_t gfp);
+#if defined(CONFIG_XTENSA_NOMMU_FORK) && defined(CONFIG_XTENSA_PLATFORM_ESP32) && \
+	defined(CONFIG_MTD_ESP32_FLASHMAP)
+bool nommu_bigmap_addr(unsigned long addr);
+#else
+static inline bool nommu_bigmap_addr(unsigned long addr)
+{
+	return false;
+}
+#endif
+void *nommu_pages_exact(size_t size, gfp_t gfp);
+#endif
+
 static inline unsigned int buddy_order(struct page *page)
 {
 	/* PageBuddy() must be checked by the caller */

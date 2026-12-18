@@ -508,16 +508,17 @@ static void delete_nommu_region(struct vm_region *region)
 	validate_nommu_regions();
 }
 
+static bool bigmap_put(unsigned long addr);
+
 /*
  * free a contiguous series of pages
  */
 static void free_page_series(unsigned long from, unsigned long to)
 {
 	for (; from < to; from += PAGE_SIZE) {
-		struct page *page = virt_to_page((void *)from);
-
 		atomic_long_dec(&mmap_pages_allocated);
-		put_page(page);
+		if (!bigmap_put(from))
+			put_page(virt_to_page((void *)from));
 	}
 }
 
@@ -610,13 +611,39 @@ static int delete_vma_from_mm(struct vm_area_struct *vma)
 	vma_iter_clear(&vmi);
 	return 0;
 }
-/*
- * destroy a VMA record
- */
+static struct page *nommu_user_page(unsigned long addr);
+
 #ifdef CONFIG_XTENSA_NOMMU_FORK
 #include "nommu-bank.inc"
 #endif
+#if defined(CONFIG_XTENSA_NOMMU_FORK) && defined(CONFIG_XTENSA_PLATFORM_ESP32) && \
+	defined(CONFIG_MTD_ESP32_FLASHMAP)
+#include "nommu-bigmap.inc"
+#else
+static void *bigmap_alloc(unsigned long pages)
+{
+	return NULL;
+}
 
+static bool bigmap_first(void)
+{
+	return false;
+}
+
+static bool bigmap_put(unsigned long addr)
+{
+	return false;
+}
+
+static struct page *nommu_user_page(unsigned long addr)
+{
+	return virt_to_page((void *)addr);
+}
+#endif
+
+/*
+ * destroy a VMA record
+ */
 static void delete_vma(struct mm_struct *mm, struct vm_area_struct *vma)
 {
 #ifdef CONFIG_XTENSA_NOMMU_FORK
@@ -917,12 +944,88 @@ static int do_mmap_shared_file(struct vm_area_struct *vma)
 }
 
 /*
+ * User memory is never moved, the flag only keeps it in pageblocks away from
+ * the slab so what a process frees at exit joins up again. When a piece that
+ * big is not there the clean cache and the slab go as w drop_caches and the
+ * allocation is tried once more. It never calls the OOM killer: every task
+ * has an rss of 0 here, it picks by oom_score_adj alone, kills udhcpc and the
+ * few pages that frees are not the piece the caller wanted.
+ */
+static DEFINE_MUTEX(nommu_drop_lock);
+static unsigned long nommu_drop_count, nommu_last_drop;
+module_param_named(drop_retries, nommu_drop_count, ulong, 0444);
+/*
+ * maps of at most this many pages take the highest free run of ZONE_MOVABLE:
+ * what the services ask while they run gathers at its top, the long runs
+ * stay below
+ */
+static unsigned int nommu_small_pages = 8;
+module_param_named(small_pages, nommu_small_pages, uint, 0644);
+/* when no aligned block is free, look for a run of free pages that is enough */
+static bool nommu_first_fit = true;
+module_param_named(first_fit, nommu_first_fit, bool, 0644);
+
+static int largest_run_get(char *buf, const struct kernel_param *kp)
+{
+	return sysfs_emit(buf, "%lu\n", nommu_largest_free_run() << (PAGE_SHIFT - 10));
+}
+static const struct kernel_param_ops largest_run_ops = { .get = largest_run_get };
+module_param_cb(largest_run_kb, &largest_run_ops, NULL, 0444);
+
+/* the failed allocation message comes w the whole show_mem dump only if asked */
+static bool nommu_show_mem;
+module_param_named(show_mem, nommu_show_mem, bool, 0644);
+
+/*
+ * try is a map the caller can do without, malloc growing its heap by more
+ * than it needs: one quick look, no drop n no message when it is not there.
+ * __GFP_HIGHMEM puts what is movable in ZONE_MOVABLE when movablecore= made
+ * one, there the slab never cuts it up.
+ */
+static void *nommu_alloc_user(size_t size, bool try)
+{
+	gfp_t gfp = GFP_KERNEL | __GFP_NOWARN | __GFP_MOVABLE | __GFP_HIGHMEM;
+	unsigned long nr = PAGE_ALIGN(size) >> PAGE_SHIFT;
+	void *base;
+
+	if (nr <= READ_ONCE(nommu_small_pages)) {
+		base = nommu_alloc_top(nr, gfp);
+		if (base)
+			return base;
+	}
+	base = nommu_pages_exact(size, gfp | __GFP_NORETRY);
+	if (base)
+		return base;
+	mutex_lock(&nommu_drop_lock);
+	base = nommu_pages_exact(size, gfp | __GFP_NORETRY);
+	if (!base && READ_ONCE(nommu_first_fit))
+		base = nommu_alloc_run(PAGE_ALIGN(size) >> PAGE_SHIFT, gfp);
+	if (try)
+		goto out;
+	/* one drop empties every cache, not again while the last is fresh */
+	if (!base && (!nommu_drop_count ||
+		      time_after(jiffies, nommu_last_drop + 5 * HZ))) {
+		nommu_drop_count++;
+		drop_pagecache_and_slab();
+		nommu_last_drop = jiffies;
+	}
+	if (!base)
+		base = nommu_pages_exact(size, gfp | __GFP_RETRY_MAYFAIL);
+	if (!base && READ_ONCE(nommu_first_fit))
+		base = nommu_alloc_run(PAGE_ALIGN(size) >> PAGE_SHIFT, gfp);
+out:
+	mutex_unlock(&nommu_drop_lock);
+	return base;
+}
+
+/*
  * set up a private mapping or an anonymous shared mapping
  */
 static int do_mmap_private(struct vm_area_struct *vma,
 			   struct vm_region *region,
 			   unsigned long len,
-			   unsigned long capabilities)
+			   unsigned long capabilities,
+			   bool try)
 {
 	unsigned long total, point;
 	void *base;
@@ -964,7 +1067,13 @@ static int do_mmap_private(struct vm_area_struct *vma,
 	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
 		total = point;
 
-	base = alloc_pages_exact(total << PAGE_SHIFT, GFP_KERNEL);
+	base = NULL;
+	if (!try && !(vma->vm_flags & VM_EXEC) && bigmap_first())
+		base = bigmap_alloc(total);
+	if (!base)
+		base = nommu_alloc_user(total << PAGE_SHIFT, try);
+	if (!base && !try && !(vma->vm_flags & VM_EXEC))
+		base = bigmap_alloc(total);
 	if (!base)
 		goto enomem;
 
@@ -1008,9 +1117,13 @@ error_free:
 	return ret;
 
 enomem:
-	pr_err("Allocation of length %lu from process %d (%s) failed\n",
-	       len, current->pid, current->comm);
-	show_mem();
+	if (try)
+		return -ENOMEM;
+	pr_err("Allocation of length %lu from process %d (%s) failed, largest free run %lu KB\n",
+	       len, current->pid, current->comm,
+	       nommu_largest_free_run() << (PAGE_SHIFT - 10));
+	if (nommu_show_mem)
+		show_mem();
 	return -ENOMEM;
 }
 
@@ -1183,7 +1296,8 @@ unsigned long do_mmap(struct file *file,
 	if (file && vma->vm_flags & VM_SHARED)
 		ret = do_mmap_shared_file(vma);
 	else
-		ret = do_mmap_private(vma, region, len, capabilities);
+		ret = do_mmap_private(vma, region, len, capabilities,
+				      !file && (flags & MAP_NORESERVE));
 	if (ret < 0)
 		goto error_just_free;
 	add_nommu_region(region);
@@ -1220,10 +1334,10 @@ share:
 
 	up_write(&nommu_region_sem);
 
+	/* Executable PSRAM is reached through the instruction-bus alias. */
 	if (IS_ENABLED(CONFIG_XTENSA_PLATFORM_ESP32) &&
-	    (vma->vm_flags & VM_EXEC) && result >= 0x3c000000 && result < 0x3e000000) {
+	    (vma->vm_flags & VM_EXEC) && result >= 0x3c000000 && result < 0x3e000000)
 		result += 0x42000000 - 0x3c000000;
-	}
 	return result;
 
 error_just_free:
@@ -1404,6 +1518,7 @@ static int vmi_shrink_vma(struct vma_iterator *vmi,
 		      unsigned long from, unsigned long to)
 {
 	struct vm_region *region;
+
 	if (vma->vm_region->vm_usage != 1)
 		return -EBUSY;
 #ifdef CONFIG_XTENSA_NOMMU_FORK
@@ -1513,6 +1628,10 @@ int vm_munmap(unsigned long addr, size_t len)
 {
 	struct mm_struct *mm = current->mm;
 	int ret;
+
+	/* do_mmap handed an executable map out at its code bus address */
+	if (IS_ENABLED(CONFIG_XTENSA_PLATFORM_ESP32) && addr >= 0x42000000 && addr < 0x44000000)
+		addr -= 0x42000000 - 0x3c000000;
 
 	mmap_write_lock(mm);
 	ret = do_munmap(mm, addr, len, NULL);

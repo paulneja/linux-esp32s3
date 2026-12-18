@@ -11,15 +11,12 @@
 #include "esp.h"
 
 #define ESP_NUM_OF_CMD_NODES 20
-/* The shmem transport caps a packet at SHMEM_BUF_SIZE, so a command node
- * larger than that could never be sent: write_packet() drops it. 2048 landed
- * every command in the kmalloc-4096 slab; 1600 fits kmalloc-2048 and still
- * holds anything the transport can carry.
+/* write_packet() drops anything over SHMEM_BUF_SIZE, so a node needs no
+ * more. 1600 fits kmalloc-2048, 2048 would take kmalloc-4096.
  */
 #define ESP_SIZE_OF_CMD_NODE 1600
-/* Largest command payload the shmem transport will carry: its packet cap
- * (SHMEM_BUF_SIZE, 1600) less the payload header, and the node holds a
- * header of its own on top of that.
+/* the transport's packet cap less its payload header, and the node holds a
+ * header of its own on top of that
  */
 #define ESP_MAX_CMD_PAYLOAD (ESP_SIZE_OF_CMD_NODE - 2 * sizeof(struct esp_payload_header))
 

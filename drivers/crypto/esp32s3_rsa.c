@@ -43,10 +43,9 @@ static void __iomem *rsa;
 static void __iomem *sys;
 static DEFINE_MUTEX(esp_rsa_lock);
 
-
-static void be_bytes_to_words(const u8 *be, unsigned len, u32 *w, int nwords)
+static void be_bytes_to_words(const u8 *be, unsigned int len, u32 *w, int nwords)
 {
-	unsigned i;
+	unsigned int i;
 
 	memset(w, 0, nwords * sizeof(u32));
 	for (i = 0; i < len; i++)
@@ -55,7 +54,7 @@ static void be_bytes_to_words(const u8 *be, unsigned len, u32 *w, int nwords)
 
 static void words_to_be_bytes(const u32 *w, int nwords, u8 *be)
 {
-	unsigned i, len = nwords * 4;
+	unsigned int i, len = nwords * 4;
 
 	for (i = 0; i < len; i++)
 		be[len - 1 - i] = (w[i >> 2] >> (8 * (i & 3))) & 0xff;
@@ -92,7 +91,7 @@ static int compute_rr(MPI n, int nwords, u32 *rr_words)
 {
 	MPI two, exp, rr;
 	u8 *be;
-	unsigned nbytes, got;
+	unsigned int nbytes, got;
 	int sign, ret = -ENOMEM;
 
 	two = esp32s3_rsa_mpi_u32(2);
@@ -119,7 +118,6 @@ out:
 	mpi_free(two);
 	return ret;
 }
-
 
 static void block_write(u32 off, const u32 *w, int nwords)
 {
@@ -181,7 +179,6 @@ static int hw_modexp(u32 *z, const u32 *x, const u32 *y, const u32 *m,
 	return ret;
 }
 
-
 struct esp_rsa_key {
 	int nwords;
 	u32 mprime;
@@ -201,7 +198,8 @@ static void esp_rsa_free_key(struct esp_rsa_key *k)
 	memzero_explicit(k->e, sizeof(k->e));
 	memzero_explicit(k->d, sizeof(k->d));
 	memzero_explicit(k->rr, sizeof(k->rr));
-	k->have_e = k->have_d = false;
+	k->have_e = false;
+	k->have_d = false;
 	k->nwords = 0;
 }
 
@@ -229,7 +227,7 @@ static int esp_rsa_op(struct akcipher_request *req, const u32 *exp)
 	u32 *x, *z;
 	u8 *be;
 	MPI in, out;
-	unsigned got;
+	unsigned int got;
 	int sign;
 
 	if (!nwords || !k->n_mpi)
@@ -387,14 +385,13 @@ static struct akcipher_alg esp_rsa_alg = {
 	},
 };
 
-
 static int selftest_one(int nbytes)
 {
-	u8 *nb, *xb, eb[3] = { 0x01, 0x00, 0x01 };
+	u8 *nb, *xb, *refb = NULL, eb[3] = { 0x01, 0x00, 0x01 };
 	MPI n = NULL, x = NULL, e = NULL, ref = NULL;
 	u32 *xw = NULL, *ew = NULL, *nw = NULL, *rr = NULL, *zw = NULL, *refw = NULL;
 	int nwords = DIV_ROUND_UP(nbytes, 4), i, ret = -ENOMEM;
-	unsigned got;
+	unsigned int got;
 	int sign;
 
 	nb = kmalloc(nbytes, GFP_KERNEL);
@@ -437,30 +434,32 @@ static int selftest_one(int nbytes)
 	if (ret)
 		goto out;
 
-	{
-		u8 *refb = kzalloc(nwords * 4, GFP_KERNEL);
-
-		if (!refb) {
-			ret = -ENOMEM;
-			goto out;
-		}
-		mpi_read_buffer(ref, refb, nwords * 4, &got, &sign);
-		be_bytes_to_words(refb, got, refw, nwords);
-		kfree(refb);
+	refb = kzalloc(nwords * 4, GFP_KERNEL);
+	if (!refb) {
+		ret = -ENOMEM;
+		goto out;
 	}
+	mpi_read_buffer(ref, refb, nwords * 4, &got, &sign);
+	be_bytes_to_words(refb, got, refw, nwords);
 	ret = memcmp(zw, refw, nwords * 4) ? -EINVAL : 0;
 out:
-	kfree(refw); kfree(zw); kfree(rr); kfree(nw); kfree(ew); kfree(xw);
-	mpi_free(ref); mpi_free(e); mpi_free(x); mpi_free(n);
-	kfree(xb); kfree(nb);
+	kfree(refw);
+	kfree(zw);
+	kfree(rr);
+	kfree(nw);
+	kfree(ew);
+	kfree(xw);
+	mpi_free(ref);
+	mpi_free(e);
+	mpi_free(x);
+	mpi_free(n);
+	kfree(refb);
+	kfree(xb);
+	kfree(nb);
 	return ret;
 }
 
-/* The self-test runs two modular exponentiations and a software reference
- * for each, about 45 ms of every boot, to prove hardware that has not changed
- * since the last boot still works. Off by default; esp32s3_rsa.selftest=1 to
- * run it, and the board suite passes that when it wants the proof.
- */
+/* Costs about 45 ms of boot, so it is off unless esp32s3_rsa.selftest=1. */
 static bool rsa_selftest;
 module_param_named(selftest, rsa_selftest, bool, 0444);
 MODULE_PARM_DESC(selftest, "Run the RSA self-test at init (default off)");
@@ -477,13 +476,6 @@ static void esp_rsa_selftest(void)
 	}
 }
 
-/* The accelerator clears its memory after being powered up and reports that
- * through RSA_QUERY_CLEAN. This used to spin without a bound, so a block that
- * never answered -- the firmware hands it over with periph_module_enable, and
- * if that has not happened the register reads zero forever -- stopped the boot
- * dead, with nothing printed. It is a documented hazard in DEVELOPMENT.md
- * (incident 6) that had no fix. Time it out and let the driver fail instead.
- */
 static int rsa_hw_enable(void)
 {
 	u32 v;
@@ -491,9 +483,6 @@ static int rsa_hw_enable(void)
 
 	v = readl(sys + SYS_RSA_PD_CTRL);
 	writel(v & ~RSA_MEM_PD_BIT, sys + SYS_RSA_PD_CTRL);
-	/* Clearing 4 KiB of accelerator memory takes microseconds; a hundred
-	 * milliseconds is four orders of magnitude of margin.
-	 */
 	for (i = 0; i < 100000; i++) {
 		if (readl(rsa + RSA_QUERY_CLEAN) == 1) {
 			writel(0, rsa + RSA_INT_ENA);

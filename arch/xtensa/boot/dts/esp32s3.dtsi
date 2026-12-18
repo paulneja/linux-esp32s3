@@ -8,7 +8,7 @@
 	interrupt-parent = <&pic>;
 
 	chosen {
-		bootargs = "earlycon=esp32s3uart,mmio32,0x60000000,115200n8,40000000 console=ttyGS3 console=ttyS0,115200n8 quiet rw root=mtd:rootfs rootfstype=cramfs panic=10 panic_console_replay ";
+		bootargs = "earlycon=esp32s3uart,mmio32,0x60000000,115200n8,40000000 console=ttyGS3 console=ttyS0,115200n8 quiet rw root=mtd:rootfs rootfstype=cramfs panic=10 panic_console_replay kernfs.sysfs_drop_dentries=1 ";
 	};
 
 	aliases {
@@ -63,6 +63,20 @@
 			compatible = "gpio-gate-clock";
 			clocks = <&clk 2>;
 			enable-gpios = <&clk_gpio0 16 0>;
+		};
+
+		ledc_clk: ledc_clk {
+			#clock-cells = <0>;
+			compatible = "gpio-gate-clock";
+			clocks = <&clk 2>;
+			enable-gpios = <&clk_gpio0 11 0>;
+		};
+
+		sdmmc_clk: sdmmc_clk {
+			#clock-cells = <0>;
+			compatible = "gpio-gate-clock";
+			clocks = <&clk 2>;
+			enable-gpios = <&clk_gpio1 7 0>;
 		};
 
 		usb_clk: usb_clk {
@@ -121,6 +135,7 @@
 			interrupts = <16 8 0>; /* GPIO, external IRQ8, CPU0 */
 			interrupt-controller;
 			#interrupt-cells = <2>;
+			esp,iomux = <&iomux>;
 			status = "disabled";
 		};
 
@@ -145,6 +160,13 @@
 		lpm: lpm@60008000 {
 			compatible = "syscon";
 			reg = <0x60008000 0x400>;
+		};
+
+		watchdog {
+			compatible = "esp,esp32s3-rtc-wdt";
+			regmap = <&lpm>;
+			timeout-sec = <30>;
+			start-on-boot;
 		};
 
 		syscon@60008000 {
@@ -191,6 +213,16 @@
 			status = "disabled";
 		};
 
+		ledc: pwm@60019000 {
+			compatible = "esp,esp32s3-ledc";
+			reg = <0x60019000 0x100>;
+			clocks = <&ledc_clk>;
+			resets = <&reset 11>;
+			reset-names = "reset";
+			#pwm-cells = <3>;
+			status = "disabled";
+		};
+
 		spi2: spi@60024000 {
 			#address-cells = <1>;
 			#size-cells = <0>;
@@ -224,6 +256,23 @@
 			clocks = <&uart2_clk>;
 			resets = <&reset 41>;
 			reset-names = "reset";
+			status = "disabled";
+		};
+
+		/* slot@0 and slot@1 children, each w its own pinctrl. FIFO by
+		 * the CPU: the IDMAC cannot reach PSRAM, and internal SRAM kept
+		 * from core 0 left wifi short. A second reg w SRAM the firmware
+		 * marks as kept turns DMA on. */
+		sdmmc: mmc@60028000 {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			compatible = "esp,esp32s3-sdmmc";
+			reg = <0x60028000 0x1000>;
+			interrupts = <30 17 0>; /* SDIO host, external IRQ17, CPU0 */
+			clocks = <&sdmmc_clk>;
+			resets = <&reset 39>;
+			/* data in sampled 90 degrees late, the GPIO matrix delays it */
+			esp,din-phase = <1>;
 			status = "disabled";
 		};
 
@@ -270,6 +319,18 @@
 			flash_controller: flash@2 {
 				compatible = "esp,esp32-ipc-flash";
 				reg = <2>;
+			};
+
+			temperature@3 {
+				compatible = "esp,esp32-ipc-temp";
+				reg = <3>;
+			};
+
+			/* a channel@N child per pin in use: a read makes the pad analog */
+			adc1: adc@4 {
+				compatible = "esp,esp32-ipc-adc";
+				reg = <4>;
+				#io-channel-cells = <1>;
 			};
 		};
 

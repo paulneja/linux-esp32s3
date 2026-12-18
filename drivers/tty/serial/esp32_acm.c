@@ -78,7 +78,6 @@ static u32 esp32s3_acm_rx_fifo_cnt(struct uart_port *port)
 	return FIELD_GET(USB_SERIAL_JTAG_OUT_EP1_REC_DATA_CNT, status);
 }
 
-/* return TIOCSER_TEMT when transmitter is not busy */
 static unsigned int esp32s3_acm_tx_empty(struct uart_port *port)
 {
 	return esp32s3_acm_tx_fifo_cnt(port) == 0 ? TIOCSER_TEMT : 0;
@@ -159,27 +158,42 @@ static void esp32s3_acm_put_char_sync(struct uart_port *port, u8 c)
 	esp32s3_acm_push(port);
 }
 
+static void esp32s3_acm_wait_tx(struct uart_port *port)
+{
+	u32 int_ena;
+
+	int_ena = esp32s3_acm_read(port, USB_SERIAL_JTAG_INT_ENA_REG);
+	int_ena |= USB_SERIAL_JTAG_SERIAL_IN_EMPTY_INT_ENA;
+	esp32s3_acm_write(port, USB_SERIAL_JTAG_INT_ENA_REG, int_ena);
+}
+
+/* a full last packet leaves the host waiting, a zero length one ends the transfer */
+static bool esp32s3_acm_zlp;
+
 static void esp32s3_acm_transmit_buffer(struct uart_port *port)
 {
-	u32 tx_fifo_used;
+	bool zlp = esp32s3_acm_zlp;
+	u32 tx_fifo_used, sent;
 	unsigned int pending;
 	u8 ch;
 
-	if (!esp32s3_acm_tx_fifo_free(port))
+	if (!esp32s3_acm_tx_fifo_free(port)) {
+		esp32s3_acm_wait_tx(port);
 		return;
+	}
 
 	tx_fifo_used = esp32s3_acm_tx_fifo_cnt(port);
+	sent = port->icount.tx;
 	pending = uart_port_tx_limited(port, ch,
 				       ESP32S3_ACM_TX_FIFO_SIZE - tx_fifo_used,
 				       true, esp32s3_acm_put_char(port, ch),
 				       ({}));
-	if (pending) {
-		u32 int_ena;
-
-		int_ena = esp32s3_acm_read(port, USB_SERIAL_JTAG_INT_ENA_REG);
-		int_ena |= USB_SERIAL_JTAG_SERIAL_IN_EMPTY_INT_ENA;
-		esp32s3_acm_write(port, USB_SERIAL_JTAG_INT_ENA_REG, int_ena);
-	}
+	sent = port->icount.tx - sent;
+	if (!sent && !tx_fifo_used && !zlp)
+		return;
+	esp32s3_acm_zlp = tx_fifo_used + sent == ESP32S3_ACM_TX_FIFO_SIZE;
+	if (pending || esp32s3_acm_zlp)
+		esp32s3_acm_wait_tx(port);
 	esp32s3_acm_push(port);
 }
 
@@ -248,7 +262,6 @@ static const char *esp32s3_acm_type(struct uart_port *port)
 	return "ESP32S3 ACM";
 }
 
-/* configure/auto-configure the port */
 static void esp32s3_acm_config_port(struct uart_port *port, int flags)
 {
 	if (flags & UART_CONFIG_TYPE)
@@ -325,7 +338,7 @@ static struct console esp32s3_acm_console = {
 };
 
 static void esp32s3_acm_earlycon_write(struct console *con, const char *s,
-				      unsigned int n)
+				       unsigned int n)
 {
 	struct earlycon_device *dev = con->data;
 
@@ -350,7 +363,7 @@ static int esp32s3_acm_earlycon_read(struct console *con, char *s, unsigned int 
 #endif
 
 static int __init esp32s3_acm_early_console_setup(struct earlycon_device *device,
-						   const char *options)
+						  const char *options)
 {
 	if (!device->port.membase)
 		return -ENODEV;
@@ -433,7 +446,6 @@ static void esp32s3_acm_remove(struct platform_device *pdev)
 
 	uart_remove_one_port(&esp32s3_acm_reg, port);
 }
-
 
 static struct platform_driver esp32s3_acm_driver = {
 	.probe		= esp32s3_acm_probe,

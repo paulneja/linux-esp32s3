@@ -3,6 +3,7 @@
 #include <linux/completion.h>
 #include <linux/errno.h>
 #include <linux/esp32-ipc-api.h>
+#include <linux/mtd/esp32-flash.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -14,8 +15,11 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/serial_esp32.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/types.h>
+#include <asm/timex.h>
 
 static int map_esp32_read(struct mtd_info *, loff_t, size_t, size_t *, u_char *);
 static int map_esp32_write(struct mtd_info *, loff_t, size_t, size_t *, const u_char *);
@@ -65,7 +69,21 @@ struct esp32_ipc_flash {
 	 * and a read from another task in that window returns garbage.
 	 */
 	struct mutex lock;
+	/* below this the partitions are core 0's, where the cache MMU holds
+	 * the firmware's own mapping and not the flash in order
+	 */
+	u32 ipc_end;
 };
+
+static struct esp32_ipc_flash *flash_hw;
+
+/* how long core 1 sat with interrupts off; read in /sys/module/map_esp32/parameters */
+static unsigned int irqoff_ops, irqoff_over_8ms, irqoff_max_us, irqoff_max_code, irqoff_max_size;
+module_param(irqoff_ops, uint, 0444);
+module_param(irqoff_over_8ms, uint, 0444);
+module_param(irqoff_max_us, uint, 0444);
+module_param(irqoff_max_code, uint, 0444);
+module_param(irqoff_max_size, uint, 0444);
 
 static int esp32_ipc_flash_erase(struct esp32_ipc_flash *hw, u32 off, u32 size);
 static int esp32_ipc_flash_read(struct esp32_ipc_flash *hw, u32 off, u32 size,
@@ -165,13 +183,26 @@ static int map_esp32_read(struct mtd_info *mtd, loff_t from, size_t len,
 			  size_t *retlen, u_char *buf)
 {
 	struct esp32_ipc_flash *hw = mtd->priv;
-	struct map_info *map = hw->map;
+	size_t done = 0;
+	int ret = 0;
 
-	mutex_lock(&hw->lock);
-	map_copy_from(map, buf, from, len);
-	mutex_unlock(&hw->lock);
-	*retlen = len;
-	return 0;
+	while (done < len && from + done < hw->ipc_end) {
+		u32 n = min_t(u64, min_t(size_t, len - done, SZ_4K),
+			      hw->ipc_end - from - done);
+
+		ret = esp32_ipc_flash_read(hw, from + done, n, buf + done);
+		if (ret)
+			break;
+		done += n;
+	}
+	if (!ret && done < len) {
+		mutex_lock(&hw->lock);
+		map_copy_from(hw->map, buf + done, from + done, len - done);
+		mutex_unlock(&hw->lock);
+		done = len;
+	}
+	*retlen = done;
+	return ret;
 }
 
 static void map_esp32_nop(struct mtd_info *mtd)
@@ -197,21 +228,28 @@ static int map_esp32_erase(struct mtd_info *mtd, struct erase_info *info)
 	return esp32_ipc_flash_erase(hw, info->addr, info->len);
 }
 
-static void __xipram esp32_ipc_flash_io_iram(struct esp32_ipc_flash_cmd *cmd)
+static void __xipram esp32_ipc_flash_io_iram(struct esp32_ipc_flash_cmd *cmd,
+					    struct esp32_uart_stash *stash)
 {
 	unsigned long flags;
 
 	local_irq_save(flags);
 	WRITE_ONCE(cmd->local_state, ESP32_IPC_FLASH_STATE_READY);
 	wmb();
-	while (READ_ONCE(cmd->remote_state) != ESP32_IPC_FLASH_STATE_DONE)
+	while (READ_ONCE(cmd->remote_state) != ESP32_IPC_FLASH_STATE_DONE) {
+		esp32_uart_stash_poll(stash);
 		rmb();
+	}
+	esp32_uart_stash_push();
 	local_irq_restore(flags);
 }
 
 static int esp32_ipc_flash_io(struct esp32_ipc_flash *hw,
 			      struct esp32_ipc_flash_cmd *cmd)
 {
+	unsigned long t0, deadline = jiffies + 5 * HZ;
+	bool warned = false;
+	u32 us;
 	int ret;
 
 	WRITE_ONCE(cmd->remote_state, ESP32_IPC_FLASH_STATE_IDLE);
@@ -222,11 +260,27 @@ static int esp32_ipc_flash_io(struct esp32_ipc_flash *hw,
 	if (ret)
 		return ret;
 
-	while (READ_ONCE(cmd->remote_state) == ESP32_IPC_FLASH_STATE_IDLE)
+	while (READ_ONCE(cmd->remote_state) == ESP32_IPC_FLASH_STATE_IDLE) {
 		rmb();
+		if (!warned && time_after(jiffies, deadline)) {
+			warned = true;
+			pr_err("esp32 flash: core 0 has not answered in 5 s, code %u addr %#x size %u\n",
+			       cmd->code, cmd->addr, cmd->size);
+		}
+	}
 	if (READ_ONCE(cmd->remote_state) != ESP32_IPC_FLASH_STATE_READY)
 		return -EINVAL;
-	esp32_ipc_flash_io_iram(cmd);
+	t0 = get_ccount();
+	esp32_ipc_flash_io_iram(cmd, ESP32_UART_STASH);
+	us = (get_ccount() - t0) / (ccount_freq / 1000000);
+	++irqoff_ops;
+	if (us > 8000)
+		++irqoff_over_8ms;
+	if (us > irqoff_max_us) {
+		irqoff_max_us = us;
+		irqoff_max_code = cmd->code;
+		irqoff_max_size = cmd->size;
+	}
 	return cmd->result ? -EINVAL : 0;
 }
 
@@ -312,8 +366,25 @@ static int esp32_ipc_flash_probe(struct platform_device *pdev)
 	wait_for_completion(&completion);
 	if (!hw->cmd)
 		return -ENOMEM;
+	flash_hw = hw;
 	return 0;
 }
+
+/* core 0 runs cache operations of its own only while it writes the flash */
+bool esp32_flash_lock(void)
+{
+	if (!flash_hw)
+		return false;
+	mutex_lock(&flash_hw->lock);
+	return true;
+}
+EXPORT_SYMBOL_GPL(esp32_flash_lock);
+
+void esp32_flash_unlock(void)
+{
+	mutex_unlock(&flash_hw->lock);
+}
+EXPORT_SYMBOL_GPL(esp32_flash_unlock);
 
 static void esp32_ipc_flash_remove(struct platform_device *pdev)
 {
@@ -382,6 +453,8 @@ static int esp32_flash_parse_partitions(struct mtd_info *mtd,
 				break;
 			mp->size = p->size;
 			mp->offset = p->offset;
+			if (p->type != 0x40)
+				hw->ipc_end = max(hw->ipc_end, p->offset + p->size);
 			mp->name = kstrdup(p->name, GFP_KERNEL);
 		}
 		ret = i;

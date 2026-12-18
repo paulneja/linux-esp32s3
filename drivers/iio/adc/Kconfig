@@ -758,6 +758,17 @@ config EP93XX_ADC
 	  To compile this driver as a module, choose M here: the module will be
 	  called ep93xx_adc.
 
+config ESP32S3_ADC
+	tristate "ESP32-S3 ADC1 through the firmware"
+	depends on ESP32_IPC
+	help
+	  The ten channels of SAR ADC1 on the ESP32-S3 (GPIO 1 to 10). The
+	  firmware on the other core does each conversion, since the SAR is
+	  shared with the WiFi PHY, and calibrates it from eFuse.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called esp32s3-adc.
+
 config EXYNOS_ADC
 	tristate "Exynos ADC driver support"
 	depends on ARCH_EXYNOS || ARCH_S3C64XX || ARCH_S5PV210 || (OF && COMPILE_TEST)

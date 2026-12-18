@@ -21,6 +21,9 @@
 #include <linux/string.h>
 #include <linux/kernel.h>
 #include <linux/cache.h>
+#ifdef CONFIG_XTENSA_PLATFORM_ESP32
+#include <platform/cache.h>
+#endif
 
 static int
 decode_calln_opcode (unsigned char *location)
@@ -44,6 +47,16 @@ decode_l32r_opcode (unsigned char *location)
 #endif
 }
 
+/* where to write the code that runs at addr: see move_module() */
+static unsigned char *writable(unsigned char *addr)
+{
+#ifdef CONFIG_XTENSA_PLATFORM_ESP32
+	if ((unsigned long)addr >= 0x42000000 && (unsigned long)addr < 0x44000000)
+		return addr - (0x42000000 - 0x3c000000);
+#endif
+	return addr;
+}
+
 int apply_relocate_add(Elf32_Shdr *sechdrs,
 		       const char *strtab,
 		       unsigned int symindex,
@@ -53,7 +66,7 @@ int apply_relocate_add(Elf32_Shdr *sechdrs,
 	unsigned int i;
 	Elf32_Rela *rela = (void *)sechdrs[relsec].sh_addr;
 	Elf32_Sym *sym;
-	unsigned char *location;
+	unsigned char *location, *w;
 	uint32_t value;
 
 	pr_debug("Applying relocate section %u to %u\n", relsec,
@@ -65,6 +78,7 @@ int apply_relocate_add(Elf32_Shdr *sechdrs,
 		sym = (Elf32_Sym *)sechdrs[symindex].sh_addr
 			+ ELF32_R_SYM(rela[i].r_info);
 		value = sym->st_value + rela[i].r_addend;
+		w = writable(location);
 
 		switch (ELF32_R_TYPE(rela[i].r_info)) {
 		case R_XTENSA_NONE:
@@ -76,11 +90,11 @@ int apply_relocate_add(Elf32_Shdr *sechdrs,
 
 		case R_XTENSA_32:
 		case R_XTENSA_PLT:
-			*(uint32_t *)location += value;
+			*(uint32_t *)w += value;
 			break;
 
 		case R_XTENSA_SLOT0_OP:
-			if (decode_calln_opcode(location)) {
+			if (decode_calln_opcode(w)) {
 				value -= ((unsigned long)location & -4) + 4;
 				if ((value & 3) != 0 ||
 				    ((value + (1 << 19)) >> 20) != 0) {
@@ -93,18 +107,18 @@ int apply_relocate_add(Elf32_Shdr *sechdrs,
 				}
 				value = (signed int)value >> 2;
 #ifdef __XTENSA_EB__
-				location[0] = ((location[0] & ~0x3) |
-					    ((value >> 16) & 0x3));
-				location[1] = (value >> 8) & 0xff;
-				location[2] = value & 0xff;
+				w[0] = ((w[0] & ~0x3) |
+					((value >> 16) & 0x3));
+				w[1] = (value >> 8) & 0xff;
+				w[2] = value & 0xff;
 #endif
 #ifdef __XTENSA_EL__
-				location[0] = ((location[0] & ~0xc0) |
-					    ((value << 6) & 0xc0));
-				location[1] = (value >> 2) & 0xff;
-				location[2] = (value >> 10) & 0xff;
+				w[0] = ((w[0] & ~0xc0) |
+					((value << 6) & 0xc0));
+				w[1] = (value >> 2) & 0xff;
+				w[2] = (value >> 10) & 0xff;
 #endif
-			} else if (decode_l32r_opcode(location)) {
+			} else if (decode_l32r_opcode(w)) {
 				value -= (((unsigned long)location + 3) & -4);
 				if ((value & 3) != 0 ||
 				    (signed int)value >> 18 != -1) {
@@ -118,12 +132,12 @@ int apply_relocate_add(Elf32_Shdr *sechdrs,
 				value = (signed int)value >> 2;
 
 #ifdef __XTENSA_EB__
-				location[1] = (value >> 8) & 0xff;
-				location[2] = value & 0xff;
+				w[1] = (value >> 8) & 0xff;
+				w[2] = value & 0xff;
 #endif
 #ifdef __XTENSA_EL__
-				location[1] = value & 0xff;
-				location[2] = (value >> 8) & 0xff;
+				w[1] = value & 0xff;
+				w[2] = (value >> 8) & 0xff;
 #endif
 			}
 			/* FIXME: Ignore any other opcodes.  The Xtensa
@@ -187,3 +201,17 @@ int apply_relocate_add(Elf32_Shdr *sechdrs,
 	}
 	return 0;
 }
+
+#ifdef CONFIG_XTENSA_PLATFORM_ESP32
+/*
+ * The relocations were written through the data cache and the code runs
+ * through the instruction cache, two caches of the same PSRAM: write the
+ * first back and drop the second over the module before it runs.
+ */
+int module_finalize(const Elf_Ehdr *hdr, const Elf_Shdr *sechdrs, struct module *mod)
+{
+	for_each_mod_mem_type(type)
+		esp32_cache_sync((unsigned long)mod->mem[type].base, mod->mem[type].size);
+	return 0;
+}
+#endif

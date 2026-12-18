@@ -3756,7 +3756,7 @@ int __init ip_rt_init(void)
 					      HASH_ZERO,
 					      NULL,
 					      &ip_idents_mask,
-					      2048,
+					      IS_ENABLED(CONFIG_BASE_SMALL) ? 256 : 2048,
 					      256*1024);
 
 	ip_idents = idents_hash;

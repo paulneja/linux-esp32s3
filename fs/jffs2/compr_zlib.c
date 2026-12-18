@@ -40,12 +40,19 @@ static z_stream inf_strm, def_strm;
 #include <linux/init.h>
 #include <linux/mutex.h>
 
+#if IS_BUILTIN(CONFIG_CRAMFS) && IS_BUILTIN(CONFIG_JFFS2_FS)
+#define INFLATE_SHARED 1
+void *cramfs_zlib_lock(void);
+void cramfs_zlib_unlock(void);
+#else
+#define INFLATE_SHARED 0
+#endif
+
 static int __init alloc_workspaces(void)
 {
-	/* With CMODE_NONE jffs2_compress() returns before it ever reaches a
-	 * compressor, so the deflate workspace -- about 264 KiB of vmalloc,
-	 * held for the life of the system -- is never touched. Reading still
-	 * needs inflate: the factory /etc and /home images are compressed.
+	/*
+	 * CMODE_NONE never reaches a compressor, so skip the deflate workspace
+	 * (about 264 KiB of vmalloc). Inflate is still needed to read.
 	 */
 #ifndef CONFIG_JFFS2_CMODE_NONE
 	def_strm.workspace = vmalloc(zlib_deflate_workspacesize(MAX_WBITS,
@@ -56,7 +63,14 @@ static int __init alloc_workspaces(void)
 	jffs2_dbg(1, "Allocated %d bytes for deflate workspace\n",
 		  zlib_deflate_workspacesize(MAX_WBITS, MAX_MEM_LEVEL));
 #endif
+	if (INFLATE_SHARED)
+		return 0;
+#ifdef CONFIG_MMU
 	inf_strm.workspace = vmalloc(zlib_inflate_workspacesize());
+#else
+	/* vmalloc is kmalloc here, 42 KB would take a 64 KB block */
+	inf_strm.workspace = alloc_pages_exact(zlib_inflate_workspacesize(), GFP_KERNEL);
+#endif
 	if (!inf_strm.workspace) {
 #ifndef CONFIG_JFFS2_CMODE_NONE
 		vfree(def_strm.workspace);
@@ -73,7 +87,13 @@ static void free_workspaces(void)
 #ifndef CONFIG_JFFS2_CMODE_NONE
 	vfree(def_strm.workspace);
 #endif
+	if (INFLATE_SHARED)
+		return;
+#ifdef CONFIG_MMU
 	vfree(inf_strm.workspace);
+#else
+	free_pages_exact(inf_strm.workspace, zlib_inflate_workspacesize());
+#endif
 }
 #else
 #define alloc_workspaces() (0)
@@ -90,10 +110,7 @@ static int jffs2_zlib_compress(unsigned char *data_in,
 		return -1;
 
 #ifdef CONFIG_JFFS2_CMODE_NONE
-	/* No deflate workspace was allocated (see alloc_workspaces), so this
-	 * must never run: compr=zlib on the mount line is the one way in.
-	 * Returning -1 makes jffs2_compress() store the node uncompressed.
-	 */
+	/* No deflate workspace (see alloc_workspaces), so store the node uncompressed. */
 	return -1;
 #endif
 	mutex_lock(&deflate_mutex);
@@ -163,7 +180,13 @@ static int jffs2_zlib_decompress(unsigned char *data_in,
 	int ret;
 	int wbits = MAX_WBITS;
 
-	mutex_lock(&inflate_mutex);
+	if (INFLATE_SHARED) {
+		inf_strm.workspace = cramfs_zlib_lock();
+		if (!inf_strm.workspace)
+			return 1;
+	} else {
+		mutex_lock(&inflate_mutex);
+	}
 
 	inf_strm.next_in = data_in;
 	inf_strm.avail_in = srclen;
@@ -191,8 +214,8 @@ static int jffs2_zlib_decompress(unsigned char *data_in,
 
 	if (Z_OK != zlib_inflateInit2(&inf_strm, wbits)) {
 		pr_warn("inflateInit failed\n");
-		mutex_unlock(&inflate_mutex);
-		return 1;
+		ret = 1;
+		goto unlock;
 	}
 
 	while((ret = zlib_inflate(&inf_strm, Z_FINISH)) == Z_OK)
@@ -201,8 +224,13 @@ static int jffs2_zlib_decompress(unsigned char *data_in,
 		pr_notice("inflate returned %d\n", ret);
 	}
 	zlib_inflateEnd(&inf_strm);
-	mutex_unlock(&inflate_mutex);
-	return 0;
+	ret = 0;
+unlock:
+	if (INFLATE_SHARED)
+		cramfs_zlib_unlock();
+	else
+		mutex_unlock(&inflate_mutex);
+	return ret ? 1 : 0;
 }
 
 static struct jffs2_compressor jffs2_zlib_comp = {
